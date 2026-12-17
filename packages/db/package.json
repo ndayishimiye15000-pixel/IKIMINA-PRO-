@@ -1,0 +1,10 @@
+{
+  "name": "@ikimina/db",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "vitest run" },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.2.0",
+    "vitest": "^2.1.9"
+  }
+}
