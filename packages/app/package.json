@@ -1,0 +1,8 @@
+{
+  "name": "@ikimina/app",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "vite-node src/main.ts", "test": "vitest run" },
+  "dependencies": { "@electric-sql/pglite": "^0.2.0", "vite-node": "^2.1.9" },
+  "devDependencies": { "vitest": "^2.1.9" }
+}

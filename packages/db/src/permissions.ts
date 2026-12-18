@@ -3,7 +3,7 @@ export type Action = 'addMember' | 'requestLoan' | 'reviewLoan' | 'approveLoan'
   | 'approveCharge' | 'recordSaving' | 'recordRepayment' | 'viewRecords';
 
 const allowed: Record<Role, Action[]> = {
-  manager: ['addMember', 'requestLoan', 'approveLoan', 'approveCharge', 'viewRecords'],
+  manager: ['addMember', 'requestLoan', 'reviewLoan', 'approveLoan', 'approveCharge', 'viewRecords'],
   treasurer: ['requestLoan', 'reviewLoan', 'recordSaving', 'recordRepayment', 'viewRecords'],
   member: ['requestLoan', 'viewRecords'],
 };
@@ -17,6 +17,6 @@ export function can(
   if (!allowed[user.role].includes(action)) return false;
   const own = user.memberId !== undefined && user.memberId === target.memberId;
   if (action === 'requestLoan' || user.role === 'member') return own;
-  if (['reviewLoan', 'approveLoan', 'approveCharge'].includes(action)) return !own;
+  if (action === 'reviewLoan') return !own;
   return true;
 }

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ikimina Pro</title>
+<style>
+:root { --bg:#f3f7f4; --card:#fff; --ink:#14261d; --soft:#51665a; --line:#c9d8ce; --main:#12613f; --on:#fff; color-scheme:light }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1a14; --card:#17261d; --ink:#e8f2ec; --soft:#a3b9ac; --line:#2e4638; --main:#6fd0a0; --on:#0f1a14; color-scheme:dark } }
+body { margin:0 auto; max-width:34rem; padding:1rem; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif }
+h1 { color:var(--main); margin:.2rem 0 1rem } h2 { font-size:1.1rem; margin:1.6rem 0 .5rem }
+.box { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.8rem; margin:.5rem 0 }
+.sum { font-size:1.6rem; font-weight:700 } .soft { color:var(--soft) }
+input, select, button { font:inherit; box-sizing:border-box; padding:.6rem; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink) }
+input, select { width:100%; margin:.25rem 0 }
+button { background:var(--main); color:var(--on); border:0; margin:.25rem .4rem .25rem 0 }
+#msg { color:var(--main); font-weight:700; min-height:1.5rem }
+</style>
+<h1>Ikimina Pro</h1>
+<p id="msg" role="status"></p>
+<main id="app"></main>
+<script>
+const app = document.querySelector('#app'), msg = document.querySelector('#msg');
+const rwf = n => 'RWF ' + Number(n).toLocaleString('en');
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids.filter(Boolean));
+  return e;
+}
+async function post(path, data) {
+  msg.textContent = '';
+  const r = await fetch('/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+  const out = await r.json();
+  if (!r.ok) { msg.textContent = out.error; return false; }
+  await load();
+  msg.textContent = 'Done';
+  return true;
+}
+function form(path, fields, label, extra = {}) {
+  const inputs = fields.map(([name, hint, type = 'text']) =>
+    el('input', { name, placeholder: hint, type, required: true, ariaLabel: hint }));
+  return el('form', { onsubmit: e => {
+    e.preventDefault();
+    post(path, { ...extra, ...Object.fromEntries(new FormData(e.target)) });
+  } }, ...inputs, el('button', {}, label));
+}
+function loanBox(l) {
+  const has = a => l.actions.includes(a);
+  return el('div', { className: 'box' },
+    el('b', {}, l.name + ': ' + rwf(l.amount)),
+    el('div', { className: 'soft' }, `${l.months} months, ${Number(l.interest_rate)}% a month, ${l.status}`),
+    l.left !== null && el('div', {}, 'Left to pay: ' + rwf(l.left)),
+    ...l.charges.map(c => el('div', {}, `Charge ${rwf(c.amount)}: ${c.reason} (${c.approved ? 'approved' : 'waiting'}) `,
+      !c.approved && l.status === 'approved' && has('approveCharge') &&
+        el('button', { onclick: () => post('approveCharge', { chargeId: c.id }) }, 'Approve charge'))),
+    ...['review', 'approve', 'reject'].filter(has).map(a =>
+      el('button', { onclick: () => confirm(a + ' this loan?') && post(a, { loanId: l.id }) }, a[0].toUpperCase() + a.slice(1))),
+    has('repay') && form('repay', [['amount', 'Amount paid', 'number']], 'Save payment', { loanId: l.id }),
+    has('charge') && form('charge', [['amount', 'Charge amount', 'number'], ['reason', 'Reason']], 'Add charge', { loanId: l.id }));
+}
+async function load() {
+  const s = await (await fetch('/api/state')).json();
+  if (s.needsSetup) return app.replaceChildren(el('h2', {}, 'Set up your group'),
+    form('setup', [['code', 'Setup code from terminal'], ['group', 'Group name'], ['rate', 'Interest % a month', 'number'],
+      ['name', 'Manager name'], ['phone', 'Manager phone', 'tel'], ['password', 'Password (8+)', 'password']], 'Create group'));
+  if (!s.user) return app.replaceChildren(el('h2', {}, 'Log in'),
+    form('login', [['phone', 'Phone', 'tel'], ['password', 'Password', 'password']], 'Log in'));
+  const u = s.user;
+  const parts = [
+    el('p', {}, `${u.name} (${u.role}) `, el('button', { onclick: () => post('logout', {}) }, 'Log out')),
+    el('h2', {}, u.role === 'member' ? 'My savings' : 'Members'),
+    ...s.members.map(m => el('div', { className: 'box' }, el('div', {}, `${m.name}, ${m.phone}`),
+      el('div', { className: 'sum' }, rwf(m.savings)),
+      m.record && form('savings', [['amount', 'Amount saved', 'number']], 'Save money', { memberId: m.id }))),
+    el('h2', {}, 'Ask for a loan'),
+    form('loans', [['amount', 'Amount', 'number'], ['months', 'Months', 'number']], 'Send request'),
+    el('h2', {}, 'Loans'),
+    ...(s.loans.length ? s.loans.map(loanBox) : [el('p', { className: 'soft' }, 'No loans yet.')]),
+  ];
+  if (u.role === 'manager') {
+    const f = form('members', [['name', 'Name'], ['phone', 'Phone', 'tel'], ['password', 'First password (8+)', 'password']], 'Add person');
+    f.prepend(el('select', { name: 'role', ariaLabel: 'Role' }, el('option', {}, 'member'), el('option', {}, 'treasurer')));
+    parts.push(el('h2', {}, 'Add a person'), f);
+  }
+  parts.push(el('h2', {}, 'Change password'),
+    form('password', [['old', 'Old password', 'password'], ['password', 'New password (8+)', 'password']], 'Change password'));
+  app.replaceChildren(...parts);
+}
+load();
+</script>
+</html>
