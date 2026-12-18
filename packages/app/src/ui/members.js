@@ -1,7 +1,7 @@
 // Members page: each member's savings, shares, penalty, and recording a new member.
 function memberCard(s, m) {
   const u = s.user;
-  return el('div', { className: 'box' }, el('div', {}, `${m.name}, ${m.phone}`),
+  return el('div', { className: 'box' }, el("div", { className: "mhead" }, el("span", { className: "avatar" }, (m.name || "?").trim().charAt(0).toUpperCase()), el("span", {}, el("b", {}, m.name), el("div", { className: "soft" }, m.phone))),
     el('div', { className: 'sum' }, rwf(m.savings)),
     el('div', {}, `Shares held: ${m.held}` + (s.group.groupShares ? ` of ${s.group.groupShares} (${m.percent}%)` : '')),
     m.dues && el('div', { className: 'soft' }, `Monthly saving: ${rwf(m.dues.monthly)} (${m.shares} share${m.shares === 1 ? '' : 's'})`),
