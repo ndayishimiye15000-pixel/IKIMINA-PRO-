@@ -283,10 +283,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     },
     async shares(u, b) {
       need(u.role === 'manager');
-      const g = await group(u.groupId);
       const n = whole(b.startShares, 1000);
-      const others = Number((await one('select count(*) c from members where group_id = $1', [u.groupId])).c) > 1;
-      need(!(g.n > 0 && others) || n === g.n, 'Starting shares cannot change after members are recorded', 400);
       await db.query('update groups set share_value = $1, start_shares = $2 where id = $3', [whole(b.value), n, u.groupId]);
     },
     // A member takes more shares: the monthly saving and the penalty follow them from the next month.
