@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { monthlyDues, returnShare } from './shares';
+import { monthlyDues, returnShare, toShares } from './shares';
 
 const base = { monthly: () => 1000, from: '2026-03', fines: [] as { date: string; amount: number }[] };
 
@@ -44,4 +44,10 @@ test('return follows savings', () => {
   expect(returnShare(1000, 3000, 12000)).toBe(250);
   expect(returnShare(1000, 0, 12000)).toBe(0);
   expect(returnShare(0, 3000, 12000)).toBe(0);
+});
+
+test('an amount turns into whole shares', () => {
+  expect(toShares(10000, 1000)).toEqual({ shares: 10, rest: 0 });
+  expect(toShares(10500, 1000)).toEqual({ shares: 10, rest: 500 });
+  expect(toShares(500, 0)).toEqual({ shares: 0, rest: 500 });
 });

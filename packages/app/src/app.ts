@@ -5,13 +5,13 @@ import { can, type Action, type Role } from '../../db/src/permissions';
 import { allocateRepayment } from '../../shared/src/allocation';
 import { lockShares, splitCharge } from '../../shared/src/guarantee';
 import { addMonths, cycleInfo, statement } from '../../shared/src/loan';
-import { monthlyDues, returnShare } from '../../shared/src/shares';
+import { monthlyDues, returnShare, toShares } from '../../shared/src/shares';
 
 type User = { id: number; role: Role; groupId: number; memberId: number; name: string };
 
 export async function migrate(db: any) {
   await db.exec('create table if not exists migrations (name text primary key)');
-  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql']) {
+  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql']) {
     const done = await db.query('select 1 from migrations where name = $1', [name]);
     if (done.rows.length) continue;
     const sql = readFileSync(new URL(`../../db/src/${name}`, import.meta.url), 'utf8');
@@ -119,17 +119,53 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
   const allAgreed = async (loanId: number, on = db) =>
     Number((await one(`select count(*) c from guarantees where loan_id = $1 and status = 'agreed'`, [loanId], on)).c) === 2;
 
+  // Savings are saved in whole shares, so shares never disagree with the money.
+  const shareAmount = async (groupId: number, v: unknown, on = db) => {
+    const amount = whole(v);
+    const sv = Number((await group(groupId, on)).v);
+    if (sv > 0) {
+      need(amount % sv === 0,
+        `Save whole shares. One share is RWF ${sv.toLocaleString('en')}, so try RWF ${(sv * 10).toLocaleString('en')} for 10 shares.`, 400);
+    }
+    return amount;
+  };
+  const savingOf = async (u: User, id: unknown, on = db) => {
+    const r = await one(`select s.id, s.member_id, s.amount, s.paid_on::text as date from savings s
+      join members m on m.id = s.member_id where s.id = $1 and m.group_id = $2 and s.voided_at is null`, [whole(id), u.groupId], on);
+    need(r, 'Saving not found', 404);
+    need(r.member_id !== u.memberId, 'Nobody changes their own savings');
+    return { ...r, amount: Number(r.amount) };
+  };
+  // Savings locked for an open loan cannot be taken away by a correction.
+  const keepsLocked = async (memberId: number, newTotal: number, on: any) => {
+    const r = await one(`select coalesce(sum(p.amount), 0) v from pledges p join loans l on l.id = p.loan_id
+      where p.member_id = $1 and l.status = 'approved'`, [memberId], on);
+    need(newTotal >= Number(r.v), `This would take savings below RWF ${Number(r.v).toLocaleString('en')}, which is locked for a loan`, 400);
+  };
+
+  // Shares a member saves in a month: the last change set from that month on, else the shares chosen
+  // at registration plus any added before. Changes always start from the next month.
+  const planOf = async (memberId: number, on = db) => {
+    const mem = await one('select shares from members where id = $1', [memberId], on);
+    const buys = (await all(`select shares, to_char(bought_on, 'YYYY-MM-DD') d from share_buys where member_id = $1`, [memberId], on))
+      .map(r => ({ from: addMonths(r.d as string, 1).slice(0, 7), n: Number(r.shares) }));
+    const changes = (await all('select shares, from_month f from share_changes where member_id = $1 order by from_month, id', [memberId], on))
+      .map(r => ({ from: r.f as string, n: Number(r.shares) }));
+    return (month: string) => {
+      const c = changes.filter(x => x.from <= month).pop();
+      return c ? c.n : Number(mem?.shares ?? 0) + buys.filter(x => x.from <= month).reduce((a, x) => a + x.n, 0);
+    };
+  };
+
   // Full shares due each month, and what is owed or fined so far in this cycle.
   const duesOf = async (g: any, memberId: number, on = db) => {
     const info = cycleInfo(g.s, today());
     const sv = Number(g.v);
-    if (!info.started || sv * g.n <= 0) return null;
-    // Shares taken later count from the next month.
-    const buys = (await all(`select shares, to_char(bought_on, 'YYYY-MM-DD') d from share_buys where member_id = $1`, [memberId], on))
-      .map(r => ({ from: addMonths(r.d as string, 1).slice(0, 7), n: Number(r.shares) }));
-    const sharesIn = (month: string) => g.n + buys.filter(x => x.from <= month).reduce((a, x) => a + x.n, 0);
-    const m = await one('select joined_on::text j from members where id = $1', [memberId], on);
-    const from = (m?.j && m.j > info.thisStart ? m.j : info.thisStart).slice(0, 7);
+    const mem = await one('select joined_on::text j, shares from members where id = $1', [memberId], on);
+    const own = Number(mem?.shares ?? 0);
+    if (!info.started || sv * own <= 0) return null;
+    const sharesIn = await planOf(memberId, on);
+    const from = (mem?.j && mem.j > info.thisStart ? mem.j : info.thisStart).slice(0, 7);
     const list = async (table: string) => (await all(`select to_char(paid_on, 'YYYY-MM-DD') date, amount from ${table}
       where member_id = $1 and paid_on >= $2 ${table === 'savings' ? 'and voided_at is null' : ''} order by paid_on, id`,
       [memberId, from + '-01'], on)).map(r => ({ date: r.date as string, amount: Number(r.amount) }));
@@ -228,6 +264,14 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     // Shares: full shares each month, penalty when late, and the return shared by savings.
     const sv = Number(g.v);
     for (const m of members) m.dues = await duesOf(g, m.id);
+    // The manager sees the latest saving entries so a wrong one can be corrected.
+    if (u.role === 'manager') {
+      for (const m of members) {
+        m.entries = (await all(`select id, amount, paid_on::text as date from savings
+          where member_id = $1 and voided_at is null order by id desc limit 5`, [m.id]))
+          .map(e => ({ id: e.id, amount: Number(e.amount), date: e.date }));
+      }
+    }
     const tot = await one(`select coalesce((select sum(s.amount) from savings s join members m on m.id = s.member_id
         where m.group_id = $1 and s.voided_at is null), 0)
       - coalesce((select sum(d.amount) from deductions d join members m on m.id = d.member_id where m.group_id = $1), 0) v`, [u.groupId]);
@@ -247,43 +291,47 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       people,
       asks,
       cycle: { start: g.s, month: info.month, maxMonths: info.maxMonths, nextStart: info.nextStart },
-      group: { shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total },
+      group: { shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares },
       members: members.map(m => {
         const mine = Number(m.savings);
-        return { ...m, savings: mine, shares: m.dues ? m.dues.shares : g.n, back: returnShare(pool, mine, total),
+        return { ...m, savings: mine, shares: m.dues ? m.dues.shares : 0, back: returnShare(pool, mine, total),
+          held: toShares(mine, sv).shares, percent: total > 0 ? Math.round((mine * 1000) / total) / 10 : 0,
           record: mayRecord(u, { id: m.id, role: m.role }) };
       }),
       loans,
     };
   }
 
-  async function addPerson(on: any, groupId: number, b: any, role: Role, joined: string | null = null) {
+  async function addPerson(on: any, groupId: number, b: any, role: Role, shares: number, joined: string | null = null) {
     const phone = text(b.phone, 'a phone number');
-    const m = await one('insert into members (group_id, name, phone, joined_on) values ($1, $2, $3, $4) returning id',
-      [groupId, text(b.name, 'a name'), phone, joined], on);
+    const m = await one('insert into members (group_id, name, phone, joined_on, shares) values ($1, $2, $3, $4, $5) returning id',
+      [groupId, text(b.name, 'a name'), phone, joined, shares], on);
     await on.query('insert into users (group_id, member_id, phone, password_hash, role) values ($1,$2,$3,$4,$5)',
       [groupId, m.id, phone, hash(b.password), role]);
     return m.id as number;
   }
 
   const posts: Record<string, (u: User, b: any) => Promise<unknown>> = {
-    // The manager or treasurer records a member with the starting shares (the same for everyone).
+    // The manager or treasurer records a member with the shares that member chose. They save the same every month.
     async members(u, b) {
       need(may(u, 'addMember') || u.role === 'treasurer');
       const role = u.role === 'treasurer' ? 'member' : b.role;
       need(['member', 'treasurer'].includes(role), 'Pick a role', 400);
       const g = await group(u.groupId);
-      const opening = Number(g.v) * g.n;
-      need(opening > 0, 'Set the value of a share and the starting shares first', 400);
-      need(Number(b.shares) === g.n, `Starting shares must be the same for everyone: ${g.n}`, 400);
+      need(Number(g.v) > 0, 'Set the value of a share first', 400);
+      const shares = whole(b.shares, 1000);
+      const opening = Number(g.v) * shares;
       await db.transaction(async (tx: any) => {
-        const id = await addPerson(tx, u.groupId, b, role, today());
+        const id = await addPerson(tx, u.groupId, b, role, shares, today());
         await tx.query('insert into savings (member_id, amount, paid_on) values ($1, $2, $3)', [id, opening, today()]);
       });
     },
     async shares(u, b) {
       need(u.role === 'manager');
-      const n = whole(b.startShares, 1000);
+      const g = await group(u.groupId);
+      const n = b.startShares == null ? g.n : whole(b.startShares, 1000);
+      const others = Number((await one('select count(*) c from members where group_id = $1', [u.groupId])).c) > 1;
+      need(!(g.n > 0 && others) || n === g.n, 'Starting shares cannot change after members are recorded', 400);
       await db.query('update groups set share_value = $1, start_shares = $2 where id = $3', [whole(b.value), n, u.groupId]);
     },
     // A member takes more shares: the monthly saving and the penalty follow them from the next month.
@@ -291,7 +339,18 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       const p = await person(u, b.memberId);
       need(mayRecord(u, p));
       need(Number((await group(u.groupId)).v) > 0, 'Set the value of a share first', 400);
-      await db.query('insert into share_buys (member_id, shares, bought_on) values ($1, $2, $3)', [p.id, whole(b.shares, 1000), today()]);
+      const next = addMonths(today(), 1).slice(0, 7);
+      const now = (await planOf(p.id))(next);
+      await db.query('insert into share_changes (member_id, shares, from_month) values ($1, $2, $3)', [p.id, now + whole(b.shares, 1000), next]);
+    },
+    // The manager sets how many shares a member saves every month, from next month.
+    async setShares(u, b) {
+      need(u.role === 'manager');
+      const p = await person(u, b.memberId);
+      need(p.id !== u.memberId, 'Nobody changes their own shares');
+      need(Number((await group(u.groupId)).v) > 0, 'Set the value of a share first', 400);
+      await db.query('insert into share_changes (member_id, shares, from_month) values ($1, $2, $3)',
+        [p.id, whole(b.shares, 1000), addMonths(today(), 1).slice(0, 7)]);
     },
     async penaltyPaid(u, b) {
       const p = await person(u, b.memberId);
@@ -312,8 +371,30 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     },
     async savings(u, b) {
       need(mayRecord(u, await person(u, b.memberId)));
+      const amount = await shareAmount(u.groupId, b.amount);
       await db.query('insert into savings (member_id, amount, paid_on) values ($1, $2, $3)',
-        [whole(b.memberId), whole(b.amount), today()]);
+        [whole(b.memberId), amount, today()]);
+    },
+    // The manager corrects a saving that was entered wrong. The old entry is voided and the new one
+    // takes its place on the same day, so the penalty and the return are worked out again.
+    async editSaving(u, b) {
+      need(u.role === 'manager');
+      await db.transaction(async (tx: any) => {
+        const old = await savingOf(u, b.savingId, tx);
+        const amount = await shareAmount(u.groupId, b.amount, tx);
+        need(amount !== old.amount, 'This is the same amount', 400);
+        await keepsLocked(old.member_id, (await savingsOf(old.member_id, tx)) - old.amount + amount, tx);
+        await tx.query('update savings set voided_at = now() where id = $1', [old.id]);
+        await tx.query('insert into savings (member_id, amount, paid_on) values ($1, $2, $3)', [old.member_id, amount, old.date]);
+      });
+    },
+    async voidSaving(u, b) {
+      need(u.role === 'manager');
+      await db.transaction(async (tx: any) => {
+        const old = await savingOf(u, b.savingId, tx);
+        await keepsLocked(old.member_id, (await savingsOf(old.member_id, tx)) - old.amount, tx);
+        await tx.query('update savings set voided_at = now() where id = $1', [old.id]);
+      });
     },
     async loans(u, b) {
       need(may(u, 'requestLoan', u.memberId));
@@ -451,6 +532,13 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       send(200, {}, { 'set-cookie': `sid=${sid}; HttpOnly; SameSite=Strict; Path=/${secure}` });
     };
     try {
+      const asset = /^\/ui\/([a-z]+)\.js$/.exec(req.url ?? '');
+      if (req.method === 'GET' && asset) {
+        let code: Buffer;
+        try { code = readFileSync(new URL(`./ui/${asset[1]}.js`, import.meta.url)); } catch { throw new Bad('Not found', 404); }
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(code);
+      }
       if (req.method === 'GET' && req.url === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(readFileSync(new URL('./index.html', import.meta.url)));
@@ -476,7 +564,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
           need(!(await one('select 1 from users limit 1', [], tx)), 'Already set up');
           const g = await one(`insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
             values ($1, $2, 'reducing', $3, $4, $5) returning id`, [text(b.group, 'a group name'), rate, start, value, startShares], tx);
-          await addPerson(tx, g.id, b, 'manager');
+          await addPerson(tx, g.id, b, 'manager', startShares);
         });
         return send(200, {});
       }

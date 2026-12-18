@@ -36,7 +36,7 @@ test('guarantors, monthly interest, compounding, and charging guarantors', async
   await call('savings', { memberId: 5, amount: 49000 }, cash);
 
   expect((await call('state', undefined, me)).body.members[0].dues).toMatchObject({ status: 'paid', deadline: '2026-03-30', owed: 0, penalty: 0 });
-  expect((await call('members', { name: 'X', phone: '9', password, role: 'member', shares: 2 }, boss)).status).toBe(400);
+  expect((await call('members', { name: 'X', phone: '9', password, role: 'member', shares: 0 }, boss)).status).toBe(400);
   expect((await call('members', { name: 'Late Joiner', phone: '9', password, shares: 1 }, cash)).status).toBe(200);
   // a member takes more shares: monthly saving rises from the next month
   expect((await call('moreShares', { memberId: 2, shares: 1 }, cash)).status).toBe(403);
@@ -107,5 +107,47 @@ test('guarantors, monthly interest, compounding, and charging guarantors', async
   expect((await call('review', { loanId: 2 }, cash)).status).toBe(200);
   expect((await call('approve', { loanId: 2 }, boss)).status).toBe(200);
   expect((await call('state', undefined, me)).body.me.free).toBe(0);
+
+  // savings are whole shares, and the manager can correct an entry
+  const base = (await call('state', undefined, boss)).body.members.find((x: any) => x.id === 6).savings;
+  expect((await call('savings', { memberId: 6, amount: 1500 }, cash)).status).toBe(400);
+  expect((await call('savings', { memberId: 6, amount: 2000 }, cash)).status).toBe(200);
+  let m6 = (await call('state', undefined, boss)).body.members.find((x: any) => x.id === 6);
+  expect(m6.savings).toBe(base + 2000);
+  expect(m6.held).toBe(Math.floor((base + 2000) / 1000));
+  expect(m6.entries[0].amount).toBe(2000);
+  const entry = m6.entries[0].id;
+  expect((await call('editSaving', { savingId: entry, amount: 3000 }, cash)).status).toBe(403);
+  expect((await call('editSaving', { savingId: entry, amount: 2500 }, boss)).status).toBe(400);
+  expect((await call('editSaving', { savingId: entry, amount: 3000 }, boss)).status).toBe(200);
+  m6 = (await call('state', undefined, boss)).body.members.find((x: any) => x.id === 6);
+  expect(m6.savings).toBe(base + 3000);
+  expect((await call('voidSaving', { savingId: m6.entries[0].id }, boss)).status).toBe(200);
+  expect((await call('state', undefined, boss)).body.members.find((x: any) => x.id === 6).savings).toBe(base);
+
+  // each member chooses own shares: 3 shares = 3,000 saved now and every month
+  expect((await call('members', { name: 'Three', phone: '10', password, shares: 3 }, cash)).status).toBe(200);
+  const three = (await call('state', undefined, boss)).body.members.find((x: any) => x.name === 'Three');
+  expect(three.savings).toBe(3000);
+  expect(three.dues).toMatchObject({ shares: 3, monthly: 3000, owed: 0, status: 'paid' });
+
+  // the manager changes the monthly amount from next month; missing a month brings the penalty
+  expect((await call('setShares', { memberId: three.id, shares: 5 }, cash)).status).toBe(403);
+  expect((await call('setShares', { memberId: three.id, shares: 5 }, boss)).status).toBe(200);
+  expect((await call('state', undefined, boss)).body.members.find((x: any) => x.id === three.id).dues.monthly).toBe(3000);
+  now = '2026-07-31';
+  const late = (await call('state', undefined, boss)).body.members.find((x: any) => x.id === three.id);
+  expect(late.dues).toMatchObject({ shares: 5, monthly: 5000, owed: 5000, penalty: 250, status: 'late' });
+
+  // the page is made of small files that the server hands out
+  const site = url.replace('/api/', '');
+  const page = await fetch(site + '/');
+  expect(await page.text()).toContain('/ui/main.js');
+  for (const file of ['core', 'helpers', 'dashboard', 'members', 'loans', 'settings', 'main']) {
+    const r = await fetch(`${site}/ui/${file}.js`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toContain('javascript');
+  }
+  expect((await fetch(site + '/ui/nothing.js')).status).toBe(404);
   server.close();
 }, 60_000);

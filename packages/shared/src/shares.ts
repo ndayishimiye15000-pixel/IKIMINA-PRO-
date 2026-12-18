@@ -48,3 +48,9 @@ export function returnShare(pool: number, mine: number, total: number): number {
   if (pool <= 0 || mine <= 0 || total <= 0) return 0;
   return Number((BigInt(pool) * BigInt(mine)) / BigInt(total));
 }
+
+/** Whole shares in an amount. `rest` is what is left over (0 means the amount is exact). */
+export function toShares(amount: number, value: number) {
+  if (value <= 0) return { shares: 0, rest: amount };
+  return { shares: Math.floor(amount / value), rest: amount % value };
+}
