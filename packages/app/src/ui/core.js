@@ -13,9 +13,9 @@ async function post(path, data) {
   msg.textContent = '';
   const r = await fetch('/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
   const out = await r.json();
-  if (!r.ok) { msg.textContent = out.error; return false; }
+  if (!r.ok) { msg.textContent = out.error; msg.className = "err"; return false; }
   await load();
-  msg.textContent = 'Done';
+  msg.textContent = "Done"; msg.className = "";
   return true;
 }
 
