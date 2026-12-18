@@ -1,0 +1,112 @@
+import { PGlite } from '@electric-sql/pglite';
+import type { Firestore } from 'firebase-admin/firestore';
+import { expect, test } from 'vitest';
+import { initializeFirestoreStorage } from './firestore';
+import { migrate } from './app';
+
+type Data = Record<string, unknown>;
+type Ref = { path: string; get(): Promise<{ exists: boolean; get(field: string): unknown; data(): Data | undefined }> };
+
+class MemoryFirestore {
+  private readonly documents = new Map<string, Data>();
+
+  doc(path: string): Ref {
+    return {
+      path,
+      get: async () => {
+        const data = this.documents.get(path);
+        return {
+          exists: data !== undefined,
+          get: (field: string) => data?.[field],
+          data: () => data,
+        };
+      },
+    };
+  }
+
+  collection(name: string) {
+    return {
+      doc: (id: string) => this.doc(`${name}/${id}`),
+      get: async () => ({
+        docs: [...this.documents.entries()]
+          .filter(([path]) => path.startsWith(`${name}/`))
+          .map(([path, data]) => ({ id: path.slice(name.length + 1), data: () => data })),
+      }),
+    };
+  }
+
+  batch() {
+    const writes: [Ref, Data][] = [];
+    return {
+      set: (ref: Ref, data: Data) => { writes.push([ref, data]); return this; },
+      commit: async () => { for (const [ref, data] of writes) this.documents.set(ref.path, data); },
+    };
+  }
+
+  async runTransaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+    const writes: [string, Ref, Data?][] = [];
+    const tx = {
+      get: async (ref: Ref) => {
+        const data = this.documents.get(ref.path);
+        return {
+          exists: data !== undefined,
+          get: (field: string) => data?.[field],
+          data: () => data,
+        };
+      },
+      create: (ref: Ref, data: Data) => { writes.push(['set', ref, data]); return tx; },
+      set: (ref: Ref, data: Data) => { writes.push(['set', ref, data]); return tx; },
+      delete: (ref: Ref) => { writes.push(['delete', ref]); return tx; },
+    };
+    const result = await fn(tx);
+    for (const [operation, ref, data] of writes) {
+      if (operation === 'delete') this.documents.delete(ref.path);
+      else this.documents.set(ref.path, data!);
+    }
+    return result;
+  }
+
+  read(path: string): Data | undefined {
+    return this.documents.get(path);
+  }
+}
+
+test('imports existing SQL rows and persists later transactions to Firestore', async () => {
+  const legacy = new PGlite();
+  await migrate(legacy);
+  await legacy.query(
+    `insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
+     values ('Savings group', 2, 'reducing', '2026-03-01', 1000, 1)`,
+  );
+
+  const engine = new PGlite();
+  await migrate(engine);
+  const store = new MemoryFirestore();
+  const db = await initializeFirestoreStorage(store as unknown as Firestore, engine, legacy);
+
+  expect((await db.query('select name from groups')).rows[0].name).toBe('Savings group');
+  expect(store.read('groups/1')?.name).toBe('Savings group');
+
+  const inserted = await db.query(
+    `insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
+     values ('Second group', 1, 'reducing', '2026-03-01', 500, 2) returning id`,
+  );
+  expect(inserted.rows[0].id).toBe(2);
+  expect(store.read('groups/2')?.name).toBe('Second group');
+
+  await db.transaction(async tx => {
+    await tx.query('update groups set share_value = $1 where id = $2', [1200, 1]);
+    await tx.query('update groups set share_value = $1 where id = $2', [700, 2]);
+  });
+  expect(store.read('groups/1')?.share_value).toBe(1200);
+  expect(store.read('groups/2')?.share_value).toBe(700);
+
+  const restarted = new PGlite();
+  await migrate(restarted);
+  const restored = await initializeFirestoreStorage(store as unknown as Firestore, restarted, legacy);
+  expect((await restored.query('select count(*) as count from groups')).rows[0].count).toBe(2);
+
+  await legacy.close();
+  await engine.close();
+  await restarted.close();
+});
