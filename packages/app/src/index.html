@@ -13,7 +13,7 @@ h1 { color:var(--main); margin:.2rem 0 1rem } h2 { font-size:1.1rem; margin:1.6r
 input, select, button { font:inherit; box-sizing:border-box; padding:.6rem; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink) }
 input, select { width:100%; margin:.25rem 0 }
 button { background:var(--main); color:var(--on); border:0; margin:.25rem .4rem .25rem 0 }
-#msg { color:var(--main); font-weight:700; min-height:1.5rem }
+label { display:block } #msg { color:var(--main); font-weight:700; min-height:1.5rem }
 </style>
 <h1>Ikimina Pro</h1>
 <p id="msg" role="status"></p>
@@ -36,24 +36,86 @@ async function post(path, data) {
   return true;
 }
 function form(path, fields, label, extra = {}) {
-  const inputs = fields.map(([name, hint, type = 'text']) =>
-    el('input', { name, placeholder: hint, type, required: true, ariaLabel: hint }));
+  const inputs = fields.map(([name, hint, type = 'text', options = []]) => {
+    if (type === 'select') {
+      return el('select', { name, required: true, ariaLabel: hint },
+        el('option', { value: '', textContent: hint }),
+        ...options.map(o => el('option', { value: o.id, textContent: o.name })));
+    }
+    const input = el('input', { name, placeholder: hint, type, required: true, ariaLabel: hint });
+    return type === 'date' ? el('label', { className: 'soft' }, hint, input) : input;
+  });
   return el('form', { onsubmit: e => {
     e.preventDefault();
     post(path, { ...extra, ...Object.fromEntries(new FormData(e.target)) });
   } }, ...inputs, el('button', {}, label));
+}
+function loanForm(c, people) {
+  const f = form('loans', [['amount', 'Amount', 'number'], ['months', `Months (1 to ${c.maxMonths})`, 'number'],
+    ['g1', 'Guarantor 1', 'select', people], ['g2', 'Guarantor 2', 'select', people]], 'Send request');
+  f.elements.months.min = 1;
+  f.elements.months.max = c.maxMonths;
+  const info = el('p', { className: 'soft' });
+  const why = el('input', { name: 'reason', placeholder: 'Why do you need more? (short)', maxLength: 100, hidden: true });
+  f.insertBefore(info, f.lastChild);
+  f.insertBefore(why, f.lastChild);
+  let limit = null;
+  const check = () => {
+    const over = limit != null && Number(f.elements.amount.value) > limit;
+    why.hidden = !over;
+    why.required = over;
+    if (over) info.textContent = `This is above your limit of ${rwf(limit)}. Write a reason. The treasurer will check and the manager will decide.`;
+    else if (limit != null) info.textContent = `With these guarantors you can ask up to ${rwf(limit)}.`;
+  };
+  const refresh = async () => {
+    limit = null;
+    info.textContent = '';
+    why.hidden = true;
+    why.required = false;
+    const g1 = f.elements.g1.value, g2 = f.elements.g2.value;
+    if (!g1 || !g2) return;
+    const r = await fetch('/api/limit', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ g1: Number(g1), g2: Number(g2) }) });
+    const out = await r.json();
+    if (!r.ok) { info.textContent = out.error; return; }
+    limit = out.limit;
+    check();
+  };
+  f.elements.g1.onchange = f.elements.g2.onchange = refresh;
+  f.elements.amount.oninput = check;
+  return f;
+}
+function duesLine(d) {
+  const by = d.deadline;
+  if (d.status === 'paid') return 'This month: full shares saved.';
+  if (d.status === 'due') return `This month: save ${rwf(d.owed)} by ${by}.`;
+  return `LATE. Unpaid shares: ${rwf(d.owed)}. Penalty is 5% a month on what is unpaid, and it compounds.`;
 }
 function loanBox(l) {
   const has = a => l.actions.includes(a);
   return el('div', { className: 'box' },
     el('b', {}, l.name + ': ' + rwf(l.amount)),
     el('div', { className: 'soft' }, `${l.months} months, ${Number(l.interest_rate)}% a month, ${l.status}`),
-    l.left !== null && el('div', {}, 'Left to pay: ' + rwf(l.left)),
+    l.status === 'approved' && el('div', {}, 'Balance: ' + rwf(l.principalLeft)),
+    l.status === 'approved' && el('div', {}, `This month's interest: ${rwf(l.monthInterest)}. Pay by ${l.dueDate}.`),
+    l.capitalized > 0 && el('div', { className: 'soft' }, 'Unpaid interest added to balance: ' + rwf(l.capitalized)),
+    l.overdue && el('div', {}, 'Overdue since ' + l.endDate),
+    l.over_limit && el('div', {}, `Above the limit: asked ${rwf(l.amount)}, savings cover ${rwf(l.limit_amount)}. Reason: ${l.limit_reason}`),
+    l.guarantors.length > 0 && el('div', { className: 'soft' }, 'Guarantors: ' + l.guarantors.map(g => `${g.name} (${g.status})`).join(', ')),
+    l.status === 'pending' && l.guarantors.length > 0 && !l.actions.includes('review') &&
+      el('div', {}, 'Waiting for both guarantors to agree.'),
+    l.status === 'approved' && l.locked.length > 0 &&
+      el('div', { className: 'soft' }, 'Locked savings: ' + l.locked.map(x => `${x.name} ${rwf(x.amount)}`).join(', ')),
+    ...l.taken.map(x => el('div', {}, `Taken from savings on ${x.date}: ${x.name} ${rwf(x.amount)}`)),
+    l.left != null && el('div', {}, 'Left to pay: ' + rwf(l.left)),
     ...l.charges.map(c => el('div', {}, `Charge ${rwf(c.amount)}: ${c.reason} (${c.approved ? 'approved' : 'waiting'}) `,
       !c.approved && l.status === 'approved' && has('approveCharge') &&
         el('button', { onclick: () => post('approveCharge', { chargeId: c.id }) }, 'Approve charge'))),
     ...['review', 'approve', 'reject'].filter(has).map(a =>
-      el('button', { onclick: () => confirm(a + ' this loan?') && post(a, { loanId: l.id }) }, a[0].toUpperCase() + a.slice(1))),
+      el('button', {
+        onclick: () => confirm(a === 'approve' && l.over_limit ? 'This loan is above the limit. Approve it as an exception?' : a + ' this loan?')
+          && post(a, { loanId: l.id }),
+      }, a === 'approve' && l.over_limit ? 'Approve (above limit)' : a[0].toUpperCase() + a.slice(1))),
     has('repay') && form('repay', [['amount', 'Amount paid', 'number']], 'Save payment', { loanId: l.id }),
     has('charge') && form('charge', [['amount', 'Charge amount', 'number'], ['reason', 'Reason']], 'Add charge', { loanId: l.id }));
 }
@@ -61,25 +123,63 @@ async function load() {
   const s = await (await fetch('/api/state')).json();
   if (s.needsSetup) return app.replaceChildren(el('h2', {}, 'Set up your group'),
     form('setup', [['code', 'Setup code from terminal'], ['group', 'Group name'], ['rate', 'Interest % a month', 'number'],
+      ['value', 'Value of one share (RWF)', 'number'], ['startShares', 'Starting shares for every member', 'number'],
+      ['start', 'Ikimina start date', 'date'],
       ['name', 'Manager name'], ['phone', 'Manager phone', 'tel'], ['password', 'Password (8+)', 'password']], 'Create group'));
   if (!s.user) return app.replaceChildren(el('h2', {}, 'Log in'),
     form('login', [['phone', 'Phone', 'tel'], ['password', 'Password', 'password']], 'Log in'));
-  const u = s.user;
+  const u = s.user, c = s.cycle;
+  let askForm = el('p', { className: 'soft' }, `Loans are closed. Next cycle starts ${c.nextStart}.`);
+  if (c.maxMonths > 0) {
+    askForm = loanForm(c, s.people);
+  }
   const parts = [
     el('p', {}, `${u.name} (${u.role}) `, el('button', { onclick: () => post('logout', {}) }, 'Log out')),
+    el('p', { className: 'soft' }, s.group.monthly > 0
+      ? `One share is ${rwf(s.group.shareValue)}. Everyone starts with ${s.group.startShares} share(s). Each member saves their own shares each month by the 30th. Take more shares and you save more and get more return.`
+      : 'The value of a share is not set yet.'),
     el('h2', {}, u.role === 'member' ? 'My savings' : 'Members'),
     ...s.members.map(m => el('div', { className: 'box' }, el('div', {}, `${m.name}, ${m.phone}`),
       el('div', { className: 'sum' }, rwf(m.savings)),
+      el('div', { className: 'soft' }, `${m.shares} shares` + (m.dues ? `, ${rwf(m.dues.monthly)} a month` : '') + `. Estimated return this cycle: ${rwf(m.back)}`),
+      m.dues && el('div', { className: 'soft' }, duesLine(m.dues)),
+      m.dues && m.dues.penalty > 0 && el('div', {}, 'Penalty to pay: ' + rwf(m.dues.penalty)),
+      m.dues && m.dues.penalty > 0 && m.record &&
+        form('penaltyPaid', [['amount', 'Penalty paid', 'number']], 'Save penalty', { memberId: m.id }),
+      m.record && s.group.monthly > 0 &&
+        form('moreShares', [['shares', 'Take more shares (from next month)', 'number']], 'Add shares', { memberId: m.id }),
       m.record && form('savings', [['amount', 'Amount saved', 'number']], 'Save money', { memberId: m.id }))),
+    el('p', { className: 'soft' }, `Free savings: ${rwf(s.me.free)}. This is how much you can still guarantee.`),
+    ...(s.asks.length ? [el('h2', {}, 'Guarantee requests'), ...s.asks.map(a => el('div', { className: 'box' },
+      `${a.name} asks ${rwf(a.amount)} for ${a.months} months. Will you guarantee?`,
+      el('div', {}, el('button', { onclick: () => post('agree', { loanId: a.loan_id }) }, 'Agree'),
+        el('button', { onclick: () => confirm('Decline? The loan request will close.') && post('decline', { loanId: a.loan_id }) }, 'Decline'))))] : []),
     el('h2', {}, 'Ask for a loan'),
-    form('loans', [['amount', 'Amount', 'number'], ['months', 'Months', 'number']], 'Send request'),
+    el('p', { className: 'soft' }, 'You need 2 guarantors. Your savings and theirs set your limit. Pick them to see it. Above it, the manager decides. Save every month by the 30th.'),
+    c.month > 0 && el('p', { className: 'soft' }, `Cycle month ${c.month} of 12`),
+    askForm,
     el('h2', {}, 'Loans'),
     ...(s.loans.length ? s.loans.map(loanBox) : [el('p', { className: 'soft' }, 'No loans yet.')]),
   ];
+  if (u.role === 'manager' || u.role === 'treasurer') {
+    const f = form('members', [['name', 'Name'], ['phone', 'Phone', 'tel'],
+      ['shares', `Starting shares (${s.group.startShares || 'set the share first'})`, 'number'],
+      ['password', 'First password (8+)', 'password']], 'Add person');
+    f.elements.shares.value = s.group.startShares || '';
+    if (u.role === 'manager') {
+      f.prepend(el('select', { name: 'role', ariaLabel: 'Role' }, el('option', {}, 'member'), el('option', {}, 'treasurer')));
+    }
+    parts.push(el('h2', {}, 'Record a member'),
+      el('p', { className: 'soft' }, `The starting shares are the same for everyone. The opening ${rwf(s.group.monthly)} is saved for the person now.`), f);
+  }
   if (u.role === 'manager') {
-    const f = form('members', [['name', 'Name'], ['phone', 'Phone', 'tel'], ['password', 'First password (8+)', 'password']], 'Add person');
-    f.prepend(el('select', { name: 'role', ariaLabel: 'Role' }, el('option', {}, 'member'), el('option', {}, 'treasurer')));
-    parts.push(el('h2', {}, 'Add a person'), f);
+    const cf = form('cycle', [['start', 'Cycle start date', 'date']], 'Save start date');
+    cf.elements.start.value = c.start;
+    const sf = form('shares', [['value', 'Value of one share (RWF)', 'number'], ['startShares', 'Starting shares for every member', 'number']], 'Save share');
+    sf.elements.value.value = s.group.shareValue || '';
+    sf.elements.startShares.value = s.group.startShares || '';
+    parts.push(el('h2', {}, 'Share'), sf, el('h2', {}, 'Cycle start'),
+      el('p', { className: 'soft' }, 'The first month of the 12-month cycle.'), cf);
   }
   parts.push(el('h2', {}, 'Change password'),
     form('password', [['old', 'Old password', 'password'], ['password', 'New password (8+)', 'password']], 'Change password'));

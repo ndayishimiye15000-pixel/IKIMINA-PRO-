@@ -2,10 +2,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { expect, test } from 'vitest';
 import { createApp, migrate } from './app';
 
-test('member asks, treasurer reviews, manager approves, loan is paid', async () => {
+test('guarantors, monthly interest, compounding, and charging guarantors', async () => {
   const db = new PGlite();
   await migrate(db);
-  const server = createApp(db, 'code');
+  let now = '2026-03-10';
+  const server = createApp(db, 'code', () => now);
   await new Promise<void>(done => server.listen(0, done));
   const url = `http://localhost:${(server.address() as any).port}/api/`;
   const call = async (path: string, data?: object, cookie = '') => {
@@ -17,24 +18,94 @@ test('member asks, treasurer reviews, manager approves, loan is paid', async () 
     return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0] ?? '', body: await r.json() as any };
   };
   const password = 'password1';
-  await call('setup', { code: 'code', group: 'A', rate: 2, name: 'Manager', phone: '1', password });
+  await call('setup', { code: 'code', group: 'A', rate: 2, value: 1000, startShares: 1, start: '2026-03-01', name: 'Manager', phone: '1', password });
   const login = async (phone: string) => (await call('login', { phone, password })).cookie;
   const boss = await login('1');
-  await call('members', { name: 'Treasurer', phone: '2', password, role: 'treasurer' }, boss);
-  await call('members', { name: 'Member', phone: '3', password, role: 'member' }, boss);
+  await call('members', { name: 'Treasurer', phone: '2', shares: 1, password, role: 'treasurer' }, boss);
+  await call('members', { name: 'Borrower', phone: '3', shares: 1, password, role: 'member' }, boss);
+  await call('members', { name: 'Guarantor One', phone: '4', shares: 1, password, role: 'member' }, boss);
+  await call('members', { name: 'Guarantor Two', phone: '5', shares: 1, password, role: 'member' }, boss);
   const cash = await login('2');
   const me = await login('3');
+  const g1 = await login('4');
+  const g2 = await login('5');
+  // each person also has 1,000 of opening shares, so savings are 20,000 / 30,000 / 50,000
+  // member ids: manager 1, treasurer 2, borrower 3, guarantors 4 and 5
+  await call('savings', { memberId: 3, amount: 19000 }, cash);
+  await call('savings', { memberId: 4, amount: 29000 }, cash);
+  await call('savings', { memberId: 5, amount: 49000 }, cash);
 
-  await call('loans', { amount: 100000, months: 10 }, me);
+  expect((await call('state', undefined, me)).body.members[0].dues).toMatchObject({ status: 'paid', deadline: '2026-03-30', owed: 0, penalty: 0 });
+  expect((await call('members', { name: 'X', phone: '9', password, role: 'member', shares: 2 }, boss)).status).toBe(400);
+  expect((await call('members', { name: 'Late Joiner', phone: '9', password, shares: 1 }, cash)).status).toBe(200);
+  // a member takes more shares: monthly saving rises from the next month
+  expect((await call('moreShares', { memberId: 2, shares: 1 }, cash)).status).toBe(403);
+  expect((await call('moreShares', { memberId: 6, shares: 2 }, cash)).status).toBe(200);
+  expect((await call('state', undefined, boss)).body.members.find((x: any) => x.id === 6).shares).toBe(1);
+  expect((await call('state', undefined, me)).body.cycle.maxMonths).toBe(11);
+  expect((await call('loans', { amount: 1000, months: 12, g1: 4, g2: 5 }, me)).status).toBe(400);
+  expect((await call('loans', { amount: 1000, months: 3, g1: 4, g2: 4 }, me)).status).toBe(400);
+  expect((await call('loans', { amount: 1000, months: 3, g1: 3, g2: 5 }, me)).status).toBe(400);
+  expect((await call('loans', { amount: 100001, months: 3, g1: 4, g2: 5 }, me)).status).toBe(400);
+  expect((await call('loans', { amount: 60000, months: 3, g1: 4, g2: 5 }, me)).status).toBe(200);
+
+  expect((await call('state', undefined, g1)).body.asks).toHaveLength(1);
+  expect((await call('review', { loanId: 1 }, cash)).status).toBe(400);
+  expect((await call('agree', { loanId: 1 }, me)).status).toBe(403);
+  expect((await call('agree', { loanId: 1 }, g1)).status).toBe(200);
+  expect((await call('review', { loanId: 1 }, cash)).status).toBe(400);
+  expect((await call('agree', { loanId: 1 }, g2)).status).toBe(200);
   expect((await call('approve', { loanId: 1 }, boss)).status).toBe(403);
   expect((await call('review', { loanId: 1 }, boss)).status).toBe(403);
   expect((await call('review', { loanId: 1 }, cash)).status).toBe(200);
   expect((await call('approve', { loanId: 1 }, boss)).status).toBe(200);
+
+  // guarantors lose room: 12,000 of Guarantor One's 30,000 is now free
+  expect((await call('state', undefined, g1)).body.me.free).toBe(12000);
+  expect((await call('loans', { amount: 50000, months: 3, g1: 3, g2: 5 }, g1)).status).toBe(400);
+
+  let loan = (await call('state', undefined, me)).body.loans[0];
+  expect(loan.monthInterest).toBe(1200);
   expect((await call('repay', { loanId: 1, amount: 1000 }, me)).status).toBe(403);
-  expect((await call('repay', { loanId: 1, amount: 120001 }, cash)).status).toBe(400);
-  expect((await call('repay', { loanId: 1, amount: 120000 }, cash)).status).toBe(200);
-  const state = (await call('state', undefined, me)).body;
-  expect(state.loans[0].status).toBe('paid');
-  expect(state.members).toHaveLength(1);
+
+  // not paid by the end date (10 June): charge borrower first, then guarantors
+  now = '2026-06-11';
+  loan = (await call('state', undefined, me)).body.loans[0];
+  expect(loan.status).toBe('approved');
+  expect(loan.left).toBe(4945);
+  expect(loan.taken).toHaveLength(3);
+  expect((await call('state', undefined, me)).body.me.savings).toBe(8000);
+  expect((await call('state', undefined, g1)).body.me.savings).toBe(12000);
+  expect((await call('state', undefined, g2)).body.me.savings).toBe(20000);
+
+  expect((await call('repay', { loanId: 1, amount: 4945 }, cash)).status).toBe(200);
+  expect((await call('state', undefined, me)).body.loans[0].status).toBe('paid');
+
+  // above the limit: borrower sees the limit, gives a reason, treasurer checks, manager decides
+  expect((await call('state', undefined, me)).body.members[0].dues.status).toBe('paid');
+  const lj = (await call('state', undefined, boss)).body.members.find((x: any) => x.id === 6);
+  expect(lj.shares).toBe(3);
+  expect(lj.dues).toMatchObject({ monthly: 3000, owed: 9000, penalty: 458, status: 'late' });
+
+  // the treasurer saved only the opening share: unpaid months get 5% a month, compounding
+  const tr = (await call('state', undefined, boss)).body.members.find((x: any) => x.id === 2);
+  expect(tr.dues).toMatchObject({ owed: 3000, penalty: 153, status: 'late' });
+  expect((await call('penaltyPaid', { memberId: 2, amount: 154 }, boss)).status).toBe(400);
+  expect((await call('penaltyPaid', { memberId: 2, amount: 153 }, cash)).status).toBe(403);
+  expect((await call('penaltyPaid', { memberId: 2, amount: 153 }, boss)).status).toBe(200);
+  expect((await call('state', undefined, boss)).body.members.find((x: any) => x.id === 2).dues.penalty).toBe(0);
+  expect((await call('state', undefined, me)).body.group.pool).toBeGreaterThan(0);
+  expect((await call('limit', { g1: 4, g2: 5 }, me)).body.limit).toBe(40000);
+  expect((await call('limit', { g1: 4, g2: 4 }, me)).status).toBe(400);
+  expect((await call('loans', { amount: 50000, months: 3, g1: 4, g2: 5 }, me)).status).toBe(400);
+  expect((await call('loans', { amount: 50000, months: 3, g1: 4, g2: 5, reason: 'School fees' }, me)).status).toBe(200);
+  loan = (await call('state', undefined, me)).body.loans[0];
+  expect(loan.over_limit).toBe(true);
+  expect(loan.limit_amount).toBe(40000);
+  expect((await call('agree', { loanId: 2 }, g1)).status).toBe(200);
+  expect((await call('agree', { loanId: 2 }, g2)).status).toBe(200);
+  expect((await call('review', { loanId: 2 }, cash)).status).toBe(200);
+  expect((await call('approve', { loanId: 2 }, boss)).status).toBe(200);
+  expect((await call('state', undefined, me)).body.me.free).toBe(0);
   server.close();
-}, 30_000);
+}, 60_000);
