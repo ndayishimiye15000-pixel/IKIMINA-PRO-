@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
@@ -57,6 +58,13 @@ async function connectFirestore(): Promise<any> {
 
   try {
     return await initializeFirestoreStorage(firestore, engine, async () => {
+      const dataDir = fileURLToPath(new URL('../data', import.meta.url));
+      if (!process.env.DATABASE_URL && !existsSync(dataDir)) {
+        return {
+          db: { query: async () => ({ rows: [] }) } as any,
+          close: async () => {},
+        };
+      }
       const db = connectSql();
       await migrate(db);
       return { db, close: () => closeSql(db) };
