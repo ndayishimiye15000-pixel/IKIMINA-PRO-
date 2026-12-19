@@ -55,15 +55,15 @@ async function connectFirestore(): Promise<any> {
   const engine = new PGlite();
   await migrate(engine);
 
-  const legacy = connectSql();
   try {
-    await migrate(legacy);
-    return await initializeFirestoreStorage(firestore, engine, legacy);
+    return await initializeFirestoreStorage(firestore, engine, async () => {
+      const db = connectSql();
+      await migrate(db);
+      return { db, close: () => closeSql(db) };
+    });
   } catch (error) {
     await closeSql(engine);
     throw error;
-  } finally {
-    await closeSql(legacy);
   }
 }
 
