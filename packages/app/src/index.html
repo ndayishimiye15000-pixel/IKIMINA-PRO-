@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ikimina Pro</title>
 <style>
-:root { --bg:#F7F8F8; --card:#FFFFFF; --ink:#4A4A4A; --soft:#6A6A6A; --line:#B5B5B5; --main:#007AC2; --on:#FFFFFF; color-scheme:light }
+:root { --bg:#F7F8F8; --card:#FFFFFF; --ink:#4A4A4A; --soft:#6A6A6A; --line:#B5B5B5; --main:#0079c1; --on:#FFFFFF; color-scheme:light }
 @media (prefers-color-scheme: dark) { :root { --bg:#333333; --card:#242424; --ink:#D1D1D1; --soft:#9E9E9E; --line:#4A4A4A; --main:#2493F2; --on:#242424; color-scheme:dark } }
 [hidden] { display:none !important }
 body { margin:0 auto; max-width:62rem; padding:1rem; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif }
@@ -37,8 +37,41 @@ label { display:block } #msg { color:var(--main); font-weight:700; min-height:1.
 #msg.err{color:#DE2900}
 #menu{display:none!important}#shell{display:block}#side{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem;position:sticky;top:0;z-index:5;margin-bottom:1rem;padding:.5rem}#side p{flex:0 0 100%;margin:0 0 .2rem;font-size:.85rem}
 #side button{display:inline-block;width:auto;margin:0}#side button.out{margin:0 0 0 auto;border-top:0;border-radius:6px}
+body.auth-page{min-height:100svh;max-width:none;box-sizing:border-box;display:grid;place-items:center;padding:1.25rem;background:radial-gradient(ellipse at 12% 8%,rgba(0,121,193,.12),transparent 38%),radial-gradient(ellipse at 92% 90%,rgba(0,121,193,.09),transparent 34%),var(--bg)}
+body.auth-page #top{display:none}body.auth-page #shell{display:block;width:min(100%,29rem);margin:auto}body.auth-page #app{max-width:none}
+.signin-card{position:relative;overflow:hidden;padding:clamp(1.5rem,7vw,2.5rem);border:1px solid rgba(0,121,193,.16);border-radius:1.5rem;background:linear-gradient(145deg,var(--card),rgba(0,121,193,.055));box-shadow:0 24px 70px rgba(20,46,71,.14);animation:signin-enter .55s cubic-bezier(.2,.8,.2,1) both}
+.signin-card::before{content:"";position:absolute;inset:0 0 auto;height:4px;background:linear-gradient(90deg,#0079c1,#56b9ee,#0079c1)}
+.signin-mark{display:grid;place-items:center;width:3.25rem;height:3.25rem;margin:0 auto 1.2rem;border-radius:1.05rem;background:linear-gradient(145deg,#0079c1,#32a8e8);color:#fff;box-shadow:0 10px 24px rgba(0,121,193,.25)}
+.signin-mark svg{width:1.6rem;height:1.6rem;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8}
+.signin-eyebrow{margin:0;color:var(--main);font-size:.72rem;font-weight:750;letter-spacing:.16em;text-align:center;text-transform:uppercase}
+.signin-title{margin:.4rem 0 0;text-align:center;font-size:clamp(1.7rem,8vw,2.25rem);line-height:1.15;overflow-wrap:anywhere}
+.signin-tagline{margin:.45rem 0 1.8rem;color:var(--soft);text-align:center;font-size:.95rem}
+.signin-intro{margin:0 0 1.25rem;color:var(--soft);font-size:.92rem}
+.signin-form{display:grid;gap:1rem}
+.signin-label{display:block;margin-bottom:.4rem;font-size:.85rem;font-weight:650}
+.signin-control{display:flex;align-items:center;gap:.65rem;min-height:3.25rem;padding:0 .9rem;border:1px solid var(--line);border-radius:.8rem;background:var(--card);transition:border-color .18s,box-shadow .18s,transform .18s}
+.signin-control:focus-within{border-color:var(--main);box-shadow:0 0 0 4px rgba(0,121,193,.14);transform:translateY(-1px)}
+.signin-icon{display:grid;place-items:center;flex:none;color:var(--main)}
+.signin-icon svg{width:1.15rem;height:1.15rem;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8}
+.signin-control input{min-width:0;margin:0;padding:.65rem 0;border:0;outline:0;background:transparent;box-shadow:none}
+.signin-control input:focus{box-shadow:none}
+.password-toggle{flex:none;margin:0;padding:.35rem .15rem;background:transparent;color:var(--main);font-size:.78rem;font-weight:700}
+.password-toggle:hover{background:transparent;color:var(--ink)}
+.signin-submit{display:flex;align-items:center;justify-content:center;gap:.65rem;min-height:3.25rem;margin:.5rem 0 0;border-radius:.8rem;background:linear-gradient(105deg,#0079c1,#118fd1);box-shadow:0 9px 20px rgba(0,121,193,.22);font-weight:700;transition:transform .18s,box-shadow .18s,opacity .18s}
+.signin-submit:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 12px 24px rgba(0,121,193,.28)}
+.signin-submit:disabled{cursor:wait;opacity:.82}
+.signin-spinner{width:1rem;height:1rem;border:2px solid rgba(255,255,255,.45);border-top-color:#fff;border-radius:50%;animation:signin-spin .7s linear infinite}
+body.auth-page #msg{margin:.3rem 0 1rem;color:var(--main);font-size:.88rem}
+body.auth-page #msg:empty{display:none}
+body.auth-page #msg.err{color:#DE2900}
+.signin-footnote{margin:1.4rem 0 0;color:var(--soft);font-size:.75rem;text-align:center}
+@keyframes signin-enter{from{opacity:0;transform:translateY(12px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes signin-spin{to{transform:rotate(360deg)}}
+@media(prefers-color-scheme:dark){.signin-card{border-color:rgba(78,168,224,.22);background:linear-gradient(145deg,#242a30,#1f2b34);box-shadow:0 24px 70px rgba(0,0,0,.32)}.signin-mark{box-shadow:0 10px 24px rgba(0,121,193,.2)}}
+@media(max-width:420px){body.auth-page{padding:1rem}.signin-card{border-radius:1.2rem}.signin-intro{font-size:.88rem}}
+@media(prefers-reduced-motion:reduce){.signin-card,.signin-spinner{animation:none}.signin-control,.signin-submit{transition:none}}
 </style>
-<div id="top"><h1>Ikimina Pro</h1></div>
+<div id="top"><h1 id="brand-name">Ikimina Pro</h1></div>
 <button id="menu" aria-label="Menu" hidden>&#9776; Menu</button>
 <p id="msg" role="status"></p>
 <div id="shell"><nav id="side" hidden></nav><main id="app"></main></div>

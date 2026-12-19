@@ -1,5 +1,6 @@
 // Menu, page switching, login and first setup.
 let S = null;
+let groupName = 'Ikimina Pro';
 const side = document.querySelector('#side'), menu = document.querySelector('#menu');
 const PAGES = [
   { id: 'dashboard', label: () => 'Dashboard', render: pageDashboard },
@@ -11,19 +12,95 @@ const here = () => (location.hash || '#dashboard').slice(1);
 menu.onclick = () => side.classList.toggle('open');
 window.onhashchange = () => { if (S && S.user) draw(); };
 
+function signinIcon(kind) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', kind === 'phone'
+    ? 'M5 4h3l2 5-2 1.5a12 12 0 0 0 5.5 5.5L15 14l5 2v3c0 .6-.4 1-1 1C10.7 20 4 13.3 4 5c0-.6.4-1 1-1Z'
+    : 'M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm6 4v3');
+  svg.append(path);
+  return svg;
+}
+
+function loginForm() {
+  const phone = el('input', {
+    name: 'phone', type: 'tel', required: true, autocomplete: 'tel', placeholder: 'Enter your phone number',
+  });
+  const password = el('input', {
+    name: 'password', type: 'password', required: true, autocomplete: 'current-password', placeholder: 'Enter your password',
+  });
+  const toggle = el('button', { type: 'button', className: 'password-toggle' }, 'Show');
+  toggle.setAttribute('aria-label', 'Show password');
+  toggle.setAttribute('aria-pressed', 'false');
+  toggle.onclick = () => {
+    const reveal = password.type === 'password';
+    password.type = reveal ? 'text' : 'password';
+    toggle.textContent = reveal ? 'Hide' : 'Show';
+    toggle.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+    toggle.setAttribute('aria-pressed', String(reveal));
+  };
+  const formEl = el('form', { className: 'signin-form' },
+    el('label', { className: 'signin-field' },
+      el('span', { className: 'signin-label' }, 'Phone number'),
+      el('span', { className: 'signin-control' },
+        el('span', { className: 'signin-icon' }, signinIcon('phone')),
+        phone)),
+    el('label', { className: 'signin-field' },
+      el('span', { className: 'signin-label' }, 'Password'),
+      el('span', { className: 'signin-control' },
+        el('span', { className: 'signin-icon' }, signinIcon('lock')),
+        password,
+        toggle)),
+    el('button', { type: 'submit', className: 'signin-submit' }, 'Log in'));
+  formEl.onsubmit = async event => {
+    event.preventDefault();
+    const submit = formEl.querySelector('button[type="submit"]');
+    msg.textContent = '';
+    msg.className = '';
+    submit.disabled = true;
+    submit.replaceChildren(el('span', { className: 'signin-spinner' }), 'Signing in…');
+    try {
+      await post('login', Object.fromEntries(new FormData(formEl)));
+    } catch {
+      msg.textContent = 'Unable to sign in right now. Check your connection and try again.';
+      msg.className = 'err';
+    } finally {
+      submit.disabled = false;
+      submit.textContent = 'Log in';
+    }
+  };
+  return formEl;
+}
+
 function draw() {
   side.classList.remove('open');
-  if (S.needsSetup || !S.user) {
+  const signin = !S.needsSetup && !S.user;
+  document.body.classList.toggle('auth-page', signin);
+  if (S.needsSetup) {
+    document.querySelector('#shell').before(msg);
     side.hidden = menu.hidden = true;
-    return app.replaceChildren(...(S.needsSetup
-      ? [el('h2', {}, 'Set up your group'),
-        form('setup', [['code', 'Setup code from terminal'], ['group', 'Group name'], ['rate', 'Interest % a month', 'number'],
-          ['value', 'Value of one share (RWF)', 'number'], ['startShares', 'Manager shares per month', 'number'],
-          ['start', 'Ikimina start date', 'date'],
-          ['name', 'Manager name'], ['phone', 'Manager phone', 'tel'], ['password', 'Password (8+)', 'password']], 'Create group')]
-      : [el('h2', {}, 'Log in'),
-        form('login', [['phone', 'Phone', 'tel'], ['password', 'Password', 'password']], 'Log in')]));
+    return app.replaceChildren(
+      el('h2', {}, 'Set up your group'),
+      form('setup', [['code', 'Setup code from terminal'], ['group', 'Group name'], ['rate', 'Interest % a month', 'number'],
+        ['value', 'Value of one share (RWF)', 'number'], ['startShares', 'Manager shares per month', 'number'],
+        ['start', 'Ikimina start date', 'date'],
+        ['name', 'Manager name'], ['phone', 'Manager phone', 'tel'], ['password', 'Password (8+)', 'password']], 'Create group'));
   }
+  if (signin) {
+    side.hidden = menu.hidden = true;
+    const card = el('section', { className: 'signin-card' },
+      el('div', { className: 'signin-mark' }, signinIcon('lock')),
+      el('p', { className: 'signin-eyebrow' }, 'Welcome back'),
+      el('h2', { className: 'signin-title' }, groupName),
+      el('p', { className: 'signin-tagline' }, 'Ikimina Pro'),
+      el('p', { className: 'signin-intro' }, 'Sign in to securely access your group account.'));
+    card.setAttribute('aria-label', 'Sign in');
+    card.append(msg, loginForm(), el('p', { className: 'signin-footnote' }, 'A trusted space for your community savings.'));
+    return app.replaceChildren(card);
+  }
+  document.querySelector('#shell').before(msg);
   side.hidden = menu.hidden = false;
   const u = S.user, page = PAGES.find(p => p.id === here()) || PAGES[0];
   side.replaceChildren(
@@ -32,8 +109,20 @@ function draw() {
     el('button', { className: 'out', onclick: () => post('logout', {}) }, 'Log out'));
   app.replaceChildren(el('h2', {}, page.label(u)), ...page.render(S));
 }
+async function loadGroupName() {
+  try {
+    const response = await fetch('/api/group-name');
+    if (!response.ok) throw new Error('Could not load group name');
+    const data = await response.json();
+    if (typeof data.name === 'string' && data.name.trim()) groupName = data.name;
+  } catch {
+    groupName = 'Ikimina Pro';
+  }
+  document.title = groupName;
+  document.querySelector('#brand-name').textContent = groupName;
+}
 async function load() {
   S = await (await fetch('/api/state')).json();
   draw();
 }
-load();
+loadGroupName().then(load);

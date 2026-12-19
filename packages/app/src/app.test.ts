@@ -2,6 +2,32 @@ import { PGlite } from '@electric-sql/pglite';
 import { expect, test } from 'vitest';
 import { createApp, migrate } from './app';
 
+test('public group-name endpoint exposes only the group name', async () => {
+  const db = new PGlite();
+  await migrate(db);
+  const server = createApp(db, 'code');
+  await new Promise<void>(done => server.listen(0, done));
+  const url = `http://localhost:${(server.address() as any).port}/api/`;
+
+  const noGroup = await (await fetch(url + 'group-name')).json() as any;
+  expect(noGroup).toEqual({ name: null });
+  await fetch(url + 'setup', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      code: 'code', group: 'GIRUBUKIRE', rate: 2, value: 1000, startShares: 1,
+      start: '2026-03-01', name: 'Manager', phone: '1', password: 'password1',
+    }),
+  });
+
+  const response = await fetch(url + 'group-name');
+  const group = await response.json() as any;
+  expect(response.status).toBe(200);
+  expect(group).toEqual({ name: 'GIRUBUKIRE' });
+  expect(Object.keys(group)).toEqual(['name']);
+  server.close();
+});
+
 test('guarantors, monthly interest, compounding, and charging guarantors', async () => {
   const db = new PGlite();
   await migrate(db);

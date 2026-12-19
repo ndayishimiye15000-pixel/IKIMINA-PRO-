@@ -544,6 +544,10 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         return res.end(readFileSync(new URL('./index.html', import.meta.url)));
       }
       const path = (req.url ?? '').replace('/api/', '');
+      if (req.method === 'GET' && path === 'group-name') {
+        const group = await one('select name from groups order by id limit 1');
+        return send(200, { name: group?.name ?? null });
+      }
       if (req.method === 'GET' && path === 'state') {
         const u = await userOf(req);
         if (u) {
