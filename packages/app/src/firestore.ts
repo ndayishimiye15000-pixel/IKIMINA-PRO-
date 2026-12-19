@@ -151,7 +151,7 @@ async function insertSnapshot(db: SqlConnection, snapshot: Snapshot): Promise<vo
 export async function initializeFirestoreStorage(
   firestore: Firestore,
   engine: SqlConnection,
-  legacy: SqlConnection,
+  openLegacy: () => Promise<{ db: SqlConnection; close: () => Promise<void> }>,
 ): Promise<SqlConnection> {
   const metadata = firestore.doc(metadataRef);
   const marker = await metadata.get();
@@ -174,7 +174,13 @@ export async function initializeFirestoreStorage(
     });
 
     if (marker.get('state') !== 'initialized') {
-      const old = await takeSnapshot(legacy);
+      const legacy = await openLegacy();
+      let old: Snapshot;
+      try {
+        old = await takeSnapshot(legacy.db);
+      } finally {
+        await legacy.close();
+      }
       if (importing && hasCloudRows && old.size === 0) {
         throw new Error('A Firestore import was interrupted; the original SQL database is required to resume it.');
       }
