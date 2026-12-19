@@ -11,7 +11,7 @@ type User = { id: number; role: Role; groupId: number; memberId: number; name: s
 
 export async function migrate(db: any) {
   await db.exec('create table if not exists migrations (name text primary key)');
-  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql']) {
+  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql', '011_multi_tenant.sql']) {
     const done = await db.query('select 1 from migrations where name = $1', [name]);
     if (done.rows.length) continue;
     const sql = readFileSync(new URL(`../../db/src/${name}`, import.meta.url), 'utf8');
@@ -65,19 +65,40 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
   const one = async (sql: string, p: unknown[] = [], on = db) => (await all(sql, p, on))[0];
 
   const token = (req: IncomingMessage) => /sid=([a-f0-9]+)/.exec(req.headers.cookie ?? '')?.[1] ?? '';
+  const unavailableGroup = (g: any) => {
+    if (g?.status === 'suspended') throw new Bad('This group is suspended. Contact Ikimina Pro support.', 403);
+    if (g?.subscription_expires_at && g.subscription_expires_at < today()) {
+      throw new Bad('This group subscription has expired. Contact Ikimina Pro support.', 403);
+    }
+  };
   async function userOf(req: IncomingMessage): Promise<User | undefined> {
     const s = sessions.get(token(req));
     if (!s || s.until < Date.now()) return;
-    return one(`select u.id, u.role, u.group_id as "groupId", u.member_id as "memberId", m.name
-      from users u join members m on m.id = u.member_id where u.id = $1`, [s.id]);
+    const u = await one(`select u.id, u.role, coalesce(u.group_id, 0) as "groupId",
+      coalesce(u.member_id, 0) as "memberId", coalesce(m.name, u.phone) as name
+      from users u left join members m on m.id = u.member_id and m.group_id = u.group_id
+      where u.id = $1`, [s.id]);
+    if (u && u.role !== 'super_admin') {
+      unavailableGroup(await one('select status, subscription_expires_at::text from groups where id = $1', [u.groupId]));
+    }
+    return u;
   }
   const may = (u: User, a: Action, memberId?: number) => can(u, a, { groupId: u.groupId, memberId });
   const group = (id: number, on = db) =>
-    one('select interest_rate r, cycle_start::text s, share_value v, start_shares n from groups where id = $1', [id], on);
+    one('select name, interest_rate r, cycle_start::text s, share_value v, start_shares n from groups where id = $1', [id], on);
+  const ensureSuperAdmin = async () => {
+    const phone = String(process.env.SUPER_ADMIN_PHONE ?? '').trim();
+    const password = process.env.SUPER_ADMIN_PASSWORD;
+    if (!phone || !password) return;
+    if (!await one("select 1 from users where role = 'super_admin' and phone = $1", [phone])) {
+      await db.query(`insert into users (group_id, member_id, phone, password_hash, role)
+        values (null, null, $1, $2, 'super_admin') on conflict (phone) do nothing`, [phone, hash(password)]);
+    }
+  };
 
   const person = async (u: User, memberId: unknown, on = db) => {
     const p = await one(`select m.id, u.role from members m join users u on u.member_id = m.id
-      where m.id = $1 and m.group_id = $2`, [whole(memberId), u.groupId], on);
+      where m.id = $1 and m.group_id = $2 and u.group_id = m.group_id`, [whole(memberId), u.groupId], on);
     need(p, 'Member not found', 404);
     return p as { id: number; role: Role };
   };
@@ -88,7 +109,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     may(u, 'reviewLoan', p.id) && (u.role === 'treasurer' || p.role === 'treasurer');
 
   const loanOf = async (u: User, id: unknown, on = db) => {
-    const l = await one(`select l.id, l.member_id, l.amount, l.interest_rate, l.months, l.status,
+    const l = await one(`select l.id, l.member_id, m.group_id, l.amount, l.interest_rate, l.months, l.status,
       l.start_date::text as start_date, l.over_limit from loans l join members m on m.id = l.member_id
       where l.id = $1 and m.group_id = $2`, [whole(id), u.groupId], on);
     need(l, 'Loan not found', 404);
@@ -96,28 +117,35 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
   };
 
   async function stmt(l: any, on = db) {
-    const pays = (await all(`select paid_on::text as date, charges, interest, principal from repayments
-      where loan_id = $1 and voided_at is null order by paid_on, id`, [l.id], on))
+    const pays = (await all(`select r.paid_on::text as date, r.charges, r.interest, r.principal from repayments r
+      join loans l on l.id = r.loan_id join members m on m.id = l.member_id
+      where r.loan_id = $1 and m.group_id = $2 and r.voided_at is null order by r.paid_on, r.id`, [l.id, l.group_id], on))
       .map(p => ({ date: p.date, charges: Number(p.charges), interest: Number(p.interest), principal: Number(p.principal) }));
-    const extra = await one('select coalesce(sum(amount),0) c from charges where loan_id = $1 and approved', [l.id], on);
+    const extra = await one(`select coalesce(sum(c.amount),0) c from charges c
+      join loans l on l.id = c.loan_id join members m on m.id = l.member_id
+      where c.loan_id = $1 and m.group_id = $2 and c.approved`, [l.id, l.group_id], on);
     return statement(
       { amount: Number(l.amount), rate: Number(l.interest_rate), months: l.months, startDate: l.start_date ?? today() },
       Number(extra.c), pays, today());
   }
 
-  const savingsOf = async (id: number, on = db) => {
+  const savingsOf = async (id: number, groupId: number, on = db) => {
     const r = await one(`select coalesce((select sum(amount) from savings where member_id = $1 and voided_at is null), 0)
-      - coalesce((select sum(amount) from deductions where member_id = $1), 0) as v`, [id], on);
+      - coalesce((select sum(amount) from deductions where member_id = $1), 0) as v
+      where exists (select 1 from members where id = $1 and group_id = $2)`, [id, groupId], on);
     return Number(r.v);
   };
   // Savings not locked by an open loan. A person loses room to guarantee as more is locked.
-  const freeOf = async (id: number, on = db) => {
+  const freeOf = async (id: number, groupId: number, on = db) => {
     const r = await one(`select coalesce(sum(p.amount), 0) v from pledges p join loans l on l.id = p.loan_id
-      where p.member_id = $1 and l.status = 'approved'`, [id], on);
-    return Math.max(0, (await savingsOf(id, on)) - Number(r.v));
+      join members owner on owner.id = l.member_id join members pledged on pledged.id = p.member_id
+      where p.member_id = $1 and owner.group_id = $2 and pledged.group_id = owner.group_id and l.status = 'approved'`, [id, groupId], on);
+    return Math.max(0, (await savingsOf(id, groupId, on)) - Number(r.v));
   };
-  const allAgreed = async (loanId: number, on = db) =>
-    Number((await one(`select count(*) c from guarantees where loan_id = $1 and status = 'agreed'`, [loanId], on)).c) === 2;
+  const allAgreed = async (loanId: number, groupId: number, on = db) =>
+    Number((await one(`select count(*) c from guarantees g join loans l on l.id = g.loan_id
+      join members m on m.id = l.member_id join members guarantor on guarantor.id = g.member_id
+      where g.loan_id = $1 and m.group_id = $2 and guarantor.group_id = m.group_id and g.status = 'agreed'`, [loanId, groupId], on)).c) === 2;
 
   // Savings are saved in whole shares, so shares never disagree with the money.
   const shareAmount = async (groupId: number, v: unknown, on = db) => {
@@ -137,19 +165,22 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     return { ...r, amount: Number(r.amount) };
   };
   // Savings locked for an open loan cannot be taken away by a correction.
-  const keepsLocked = async (memberId: number, newTotal: number, on: any) => {
+  const keepsLocked = async (memberId: number, groupId: number, newTotal: number, on: any) => {
     const r = await one(`select coalesce(sum(p.amount), 0) v from pledges p join loans l on l.id = p.loan_id
-      where p.member_id = $1 and l.status = 'approved'`, [memberId], on);
+      join members owner on owner.id = l.member_id join members pledged on pledged.id = p.member_id
+      where p.member_id = $1 and owner.group_id = $2 and pledged.group_id = owner.group_id and l.status = 'approved'`, [memberId, groupId], on);
     need(newTotal >= Number(r.v), `This would take savings below RWF ${Number(r.v).toLocaleString('en')}, which is locked for a loan`, 400);
   };
 
   // Shares a member saves in a month: the last change set from that month on, else the shares chosen
   // at registration plus any added before. Changes always start from the next month.
-  const planOf = async (memberId: number, on = db) => {
-    const mem = await one('select shares from members where id = $1', [memberId], on);
-    const buys = (await all(`select shares, to_char(bought_on, 'YYYY-MM-DD') d from share_buys where member_id = $1`, [memberId], on))
+  const planOf = async (memberId: number, groupId: number, on = db) => {
+    const mem = await one('select shares from members where id = $1 and group_id = $2', [memberId, groupId], on);
+    const buys = (await all(`select b.shares, to_char(b.bought_on, 'YYYY-MM-DD') d from share_buys b
+      join members m on m.id = b.member_id where b.member_id = $1 and m.group_id = $2`, [memberId, groupId], on))
       .map(r => ({ from: addMonths(r.d as string, 1).slice(0, 7), n: Number(r.shares) }));
-    const changes = (await all('select shares, from_month f from share_changes where member_id = $1 order by from_month, id', [memberId], on))
+    const changes = (await all(`select c.shares, c.from_month f from share_changes c
+      join members m on m.id = c.member_id where c.member_id = $1 and m.group_id = $2 order by c.from_month, c.id`, [memberId, groupId], on))
       .map(r => ({ from: r.f as string, n: Number(r.shares) }));
     return (month: string) => {
       const c = changes.filter(x => x.from <= month).pop();
@@ -158,17 +189,18 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
   };
 
   // Full shares due each month, and what is owed or fined so far in this cycle.
-  const duesOf = async (g: any, memberId: number, on = db) => {
+  const duesOf = async (g: any, memberId: number, groupId: number, on = db) => {
     const info = cycleInfo(g.s, today());
     const sv = Number(g.v);
-    const mem = await one('select joined_on::text j, shares from members where id = $1', [memberId], on);
+    const mem = await one('select joined_on::text j, shares from members where id = $1 and group_id = $2', [memberId, groupId], on);
     const own = Number(mem?.shares ?? 0);
     if (!info.started || sv * own <= 0) return null;
-    const sharesIn = await planOf(memberId, on);
+    const sharesIn = await planOf(memberId, groupId, on);
     const from = (mem?.j && mem.j > info.thisStart ? mem.j : info.thisStart).slice(0, 7);
-    const list = async (table: string) => (await all(`select to_char(paid_on, 'YYYY-MM-DD') date, amount from ${table}
-      where member_id = $1 and paid_on >= $2 ${table === 'savings' ? 'and voided_at is null' : ''} order by paid_on, id`,
-      [memberId, from + '-01'], on)).map(r => ({ date: r.date as string, amount: Number(r.amount) }));
+    const list = async (table: string) => (await all(`select to_char(x.paid_on, 'YYYY-MM-DD') date, x.amount from ${table} x
+      join members m on m.id = x.member_id where x.member_id = $1 and m.group_id = $2 and x.paid_on >= $3
+      ${table === 'savings' ? 'and x.voided_at is null' : ''} order by x.paid_on, x.id`,
+      [memberId, groupId, from + '-01'], on)).map(r => ({ date: r.date as string, amount: Number(r.amount) }));
     const now = sharesIn(today().slice(0, 7));
     return { shares: now, monthly: sv * now, ...monthlyDues({
       monthly: month => sv * sharesIn(month), from, today: today(), saved: await list('savings'), fines: await list('penalty_payments'),
@@ -181,7 +213,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     for (const id of [g1, g2]) {
       need(await one('select 1 from members where id = $1 and group_id = $2', [id, u.groupId], on), 'Member not found', 404);
     }
-    return (await freeOf(u.memberId, on)) + (await freeOf(g1, on)) + (await freeOf(g2, on));
+    return (await freeOf(u.memberId, u.groupId, on)) + (await freeOf(g1, u.groupId, on)) + (await freeOf(g2, u.groupId, on));
   };
 
   // Take money from savings for a loan, as a payment.
@@ -190,24 +222,38 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     const amt = Math.min(amount, s.total);
     if (amt <= 0) return;
     const a = allocateRepayment(amt, { charges: s.charges, interest: s.interest + s.capitalized, principal: s.principal });
-    await tx.query('insert into deductions (loan_id, member_id, amount, taken_on) values ($1,$2,$3,$4)',
-      [l.id, memberId, amt, today()]);
+    await tx.query(`insert into deductions (loan_id, member_id, amount, taken_on)
+      select l.id, m.id, $3, $4 from loans l join members owner on owner.id = l.member_id
+      join members m on m.id = $2 and m.group_id = owner.group_id
+      where l.id = $1 and owner.group_id = $5`, [l.id, memberId, amt, today(), l.group_id]);
     await tx.query(`insert into repayments (loan_id, amount, charges, interest, principal, excess, paid_on, source)
-      values ($1,$2,$3,$4,$5,$6,$7,'savings')`, [l.id, amt, a.charges, a.interest, a.principal, a.excess, today()]);
-    await tx.query('update pledges set amount = amount - $1 where loan_id = $2 and member_id = $3', [amt, l.id, memberId]);
-    if (amt === s.total) await tx.query(`update loans set status = 'paid' where id = $1`, [l.id]);
+      select l.id,$2,$3,$4,$5,$6,$7,'savings' from loans l join members m on m.id = l.member_id
+      where l.id = $1 and m.group_id = $8`, [l.id, amt, a.charges, a.interest, a.principal, a.excess, today(), l.group_id]);
+    await tx.query(`update pledges set amount = amount - $1 where loan_id = $2 and member_id = $3
+      and exists (select 1 from loans l join members m on m.id = l.member_id
+        join members pledged on pledged.id = pledges.member_id
+        where l.id = pledges.loan_id and m.group_id = $4 and pledged.group_id = m.group_id)`,
+    [amt, l.id, memberId, l.group_id]);
+    if (amt === s.total) await tx.query(`update loans set status = 'paid' where id = $1 and exists (
+      select 1 from members m where m.id = loans.member_id and m.group_id = $2)`, [l.id, l.group_id]);
   }
 
   // Loan past its end date and not paid: take the borrower's locked savings first, then the guarantors'.
   async function settleOverdue() {
-    for (const { id } of await all(`select id from loans where status = 'approved'`)) {
+    for (const { id } of await all(`select l.id from loans l join members m on m.id = l.member_id
+      where l.status = 'approved' and m.group_id is not null`)) {
       await db.transaction(async (tx: any) => {
-        const l = await one(`select id, member_id, amount, interest_rate, months, status, start_date::text as start_date
-          from loans where id = $1`, [id], tx);
+        const l = await one(`select l.id, l.member_id, m.group_id, l.amount, l.interest_rate, l.months, l.status,
+          l.start_date::text as start_date from loans l join members m on m.id = l.member_id
+          where l.id = $1 and m.group_id is not null`, [id], tx);
         if (!l || l.status !== 'approved') return;
         const s = await stmt(l, tx);
         if (!s.overdue) return;
-        const pl = await all('select member_id, role, amount from pledges where loan_id = $1 order by member_id', [id], tx);
+        const pl = await all(`select p.member_id, p.role, p.amount from pledges p
+          join loans l on l.id = p.loan_id join members owner on owner.id = l.member_id
+          join members pledged on pledged.id = p.member_id
+          where p.loan_id = $1 and owner.group_id = $2 and pledged.group_id = owner.group_id
+          order by p.member_id`, [id, l.group_id], tx);
         const own = pl.find(p => p.role === 'borrower');
         const gs = pl.filter(p => p.role === 'guarantor');
         const first = Math.min(Number(own?.amount ?? 0), s.total);
@@ -227,12 +273,13 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     const members = await all(`select m.id, m.name, m.phone, u.role,
       coalesce((select sum(amount) from savings s where s.member_id = m.id and s.voided_at is null), 0)
       - coalesce((select sum(amount) from deductions d where d.member_id = m.id), 0) savings
-      from members m join users u on u.member_id = m.id
+      from members m join users u on u.member_id = m.id and u.group_id = m.group_id
       where m.group_id = $1 and ${scope} order by m.name`, args);
-    const loans = await all(`select l.id, l.member_id, l.amount, l.interest_rate, l.months, l.status,
+    const loans = await all(`select l.id, l.member_id, m.group_id, l.amount, l.interest_rate, l.months, l.status,
       l.start_date::text as start_date, l.over_limit, l.limit_amount, l.limit_reason, m.name, u.role
       from loans l join members m on m.id = l.member_id
-      join users u on u.member_id = m.id where m.group_id = $1 and ${scope} order by l.id desc`, args);
+      join users u on u.member_id = m.id and u.group_id = m.group_id
+      where m.group_id = $1 and ${scope} order by l.id desc`, args);
     for (const l of loans) {
       const p = { id: l.member_id, role: l.role as Role };
       l.amount = Number(l.amount);
@@ -246,14 +293,22 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
           dueDate: s.dueDate, endDate: s.endDate, overdue: s.overdue,
         });
       }
-      l.charges = (await all('select id, amount, reason, approved from charges where loan_id = $1 order by id', [l.id]))
+      l.charges = (await all(`select c.id, c.amount, c.reason, c.approved from charges c
+        join loans x on x.id = c.loan_id join members owner on owner.id = x.member_id
+        where c.loan_id = $1 and owner.group_id = $2 order by c.id`, [l.id, u.groupId]))
         .map(c => ({ ...c, amount: Number(c.amount) }));
       l.guarantors = await all(`select g.member_id, m.name, g.status from guarantees g
-        join members m on m.id = g.member_id where g.loan_id = $1 order by g.member_id`, [l.id]);
+        join loans x on x.id = g.loan_id join members owner on owner.id = x.member_id
+        join members m on m.id = g.member_id and m.group_id = owner.group_id
+        where g.loan_id = $1 and owner.group_id = $2 order by g.member_id`, [l.id, u.groupId]);
       l.locked = (await all(`select m.name, p.amount from pledges p join members m on m.id = p.member_id
-        where p.loan_id = $1 and p.amount > 0 order by p.member_id`, [l.id])).map(x => ({ ...x, amount: Number(x.amount) }));
+        join loans x on x.id = p.loan_id join members owner on owner.id = x.member_id
+        where p.loan_id = $1 and owner.group_id = $2 and m.group_id = owner.group_id
+          and p.amount > 0 order by p.member_id`, [l.id, u.groupId])).map(x => ({ ...x, amount: Number(x.amount) }));
       l.taken = (await all(`select m.name, d.amount, d.taken_on::text as date from deductions d
-        join members m on m.id = d.member_id where d.loan_id = $1 order by d.id`, [l.id])).map(x => ({ ...x, amount: Number(x.amount) }));
+        join loans x on x.id = d.loan_id join members owner on owner.id = x.member_id
+        join members m on m.id = d.member_id and m.group_id = owner.group_id
+        where d.loan_id = $1 and owner.group_id = $2 order by d.id`, [l.id, u.groupId])).map(x => ({ ...x, amount: Number(x.amount) }));
       const agreed = l.guarantors.filter((x: any) => x.status === 'agreed').length === 2;
       l.actions = [];
       if (l.status === 'pending' && agreed && mayReview(u, p)) l.actions.push('review', 'reject');
@@ -263,12 +318,13 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     }
     // Shares: full shares each month, penalty when late, and the return shared by savings.
     const sv = Number(g.v);
-    for (const m of members) m.dues = await duesOf(g, m.id);
+    for (const m of members) m.dues = await duesOf(g, m.id, u.groupId);
     // The manager sees the latest saving entries so a wrong one can be corrected.
     if (u.role === 'manager') {
       for (const m of members) {
-        m.entries = (await all(`select id, amount, paid_on::text as date from savings
-          where member_id = $1 and voided_at is null order by id desc limit 5`, [m.id]))
+        m.entries = (await all(`select s.id, s.amount, s.paid_on::text as date from savings s
+          join members owner on owner.id = s.member_id
+          where s.member_id = $1 and owner.group_id = $2 and s.voided_at is null order by s.id desc limit 5`, [m.id, u.groupId]))
           .map(e => ({ id: e.id, amount: Number(e.amount), date: e.date }));
       }
     }
@@ -283,15 +339,17 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     const people = await all('select id, name from members where group_id = $1 and id <> $2 order by name', args);
     const asks = (await all(`select l.id as loan_id, m.name, l.amount, l.months from guarantees g
       join loans l on l.id = g.loan_id join members m on m.id = l.member_id
-      where g.member_id = $1 and g.status = 'asked' and l.status = 'pending'`, [u.memberId]))
+      join members guarantor on guarantor.id = g.member_id
+      where g.member_id = $1 and guarantor.group_id = $2 and m.group_id = guarantor.group_id
+        and g.status = 'asked' and l.status = 'pending'`, [u.memberId, u.groupId]))
       .map(a => ({ ...a, amount: Number(a.amount) }));
     return {
       user: u,
-      me: { savings: await savingsOf(u.memberId), free: await freeOf(u.memberId) },
+      me: { savings: await savingsOf(u.memberId, u.groupId), free: await freeOf(u.memberId, u.groupId) },
       people,
       asks,
       cycle: { start: g.s, month: info.month, maxMonths: info.maxMonths, nextStart: info.nextStart },
-      group: { shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares },
+      group: { name: g.name, shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares },
       members: members.map(m => {
         const mine = Number(m.savings);
         return { ...m, savings: mine, shares: m.dues ? m.dues.shares : 0, back: returnShare(pool, mine, total),
@@ -340,8 +398,10 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       need(mayRecord(u, p));
       need(Number((await group(u.groupId)).v) > 0, 'Set the value of a share first', 400);
       const next = addMonths(today(), 1).slice(0, 7);
-      const now = (await planOf(p.id))(next);
-      await db.query('insert into share_changes (member_id, shares, from_month) values ($1, $2, $3)', [p.id, now + whole(b.shares, 1000), next]);
+      const now = (await planOf(p.id, u.groupId))(next);
+      await db.query(`insert into share_changes (member_id, shares, from_month)
+        select m.id, $2, $3 from members m where m.id = $1 and m.group_id = $4`,
+      [p.id, now + whole(b.shares, 1000), next, u.groupId]);
     },
     // The manager sets how many shares a member saves every month, from next month.
     async setShares(u, b) {
@@ -349,31 +409,34 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       const p = await person(u, b.memberId);
       need(p.id !== u.memberId, 'Nobody changes their own shares');
       need(Number((await group(u.groupId)).v) > 0, 'Set the value of a share first', 400);
-      await db.query('insert into share_changes (member_id, shares, from_month) values ($1, $2, $3)',
-        [p.id, whole(b.shares, 1000), addMonths(today(), 1).slice(0, 7)]);
+      await db.query(`insert into share_changes (member_id, shares, from_month)
+        select m.id, $2, $3 from members m where m.id = $1 and m.group_id = $4`,
+      [p.id, whole(b.shares, 1000), addMonths(today(), 1).slice(0, 7), u.groupId]);
     },
     async penaltyPaid(u, b) {
       const p = await person(u, b.memberId);
       need(mayRecord(u, p));
-      const d = await duesOf(await group(u.groupId), p.id);
+      const d = await duesOf(await group(u.groupId), p.id, u.groupId);
       const amount = whole(b.amount);
       need(d && amount <= d.penalty, `Too much. Penalty left: RWF ${d ? d.penalty : 0}`, 400);
-      await db.query('insert into penalty_payments (member_id, amount, paid_on) values ($1, $2, $3)', [p.id, amount, today()]);
+      await db.query(`insert into penalty_payments (member_id, amount, paid_on)
+        select m.id, $2, $3 from members m where m.id = $1 and m.group_id = $4`, [p.id, amount, today(), u.groupId]);
     },
     async cycle(u, b) {
       need(u.role === 'manager');
       await db.query('update groups set cycle_start = $1 where id = $2', [dateText(b.start), u.groupId]);
     },
     async password(u, b) {
-      const row = await one('select password_hash h from users where id = $1', [u.id]);
+      const row = await one('select password_hash h from users where id = $1 and group_id = $2', [u.id, u.groupId]);
       need(matches(b.old, row.h), 'Old password is wrong', 400);
-      await db.query('update users set password_hash = $1 where id = $2', [hash(b.password), u.id]);
+      await db.query('update users set password_hash = $1 where id = $2 and group_id = $3', [hash(b.password), u.id, u.groupId]);
     },
     async savings(u, b) {
       need(mayRecord(u, await person(u, b.memberId)));
       const amount = await shareAmount(u.groupId, b.amount);
-      await db.query('insert into savings (member_id, amount, paid_on) values ($1, $2, $3)',
-        [whole(b.memberId), amount, today()]);
+      await db.query(`insert into savings (member_id, amount, paid_on)
+        select m.id, $2, $3 from members m where m.id = $1 and m.group_id = $4`,
+      [whole(b.memberId), amount, today(), u.groupId]);
     },
     // The manager corrects a saving that was entered wrong. The old entry is voided and the new one
     // takes its place on the same day, so the penalty and the return are worked out again.
@@ -383,17 +446,21 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         const old = await savingOf(u, b.savingId, tx);
         const amount = await shareAmount(u.groupId, b.amount, tx);
         need(amount !== old.amount, 'This is the same amount', 400);
-        await keepsLocked(old.member_id, (await savingsOf(old.member_id, tx)) - old.amount + amount, tx);
-        await tx.query('update savings set voided_at = now() where id = $1', [old.id]);
-        await tx.query('insert into savings (member_id, amount, paid_on) values ($1, $2, $3)', [old.member_id, amount, old.date]);
+        await keepsLocked(old.member_id, u.groupId, (await savingsOf(old.member_id, u.groupId, tx)) - old.amount + amount, tx);
+        await tx.query(`update savings set voided_at = now() where id = $1
+          and exists (select 1 from members m where m.id = savings.member_id and m.group_id = $2)`, [old.id, u.groupId]);
+        await tx.query(`insert into savings (member_id, amount, paid_on)
+          select m.id, $2, $3 from members m where m.id = $1 and m.group_id = $4`,
+        [old.member_id, amount, old.date, u.groupId]);
       });
     },
     async voidSaving(u, b) {
       need(u.role === 'manager');
       await db.transaction(async (tx: any) => {
         const old = await savingOf(u, b.savingId, tx);
-        await keepsLocked(old.member_id, (await savingsOf(old.member_id, tx)) - old.amount, tx);
-        await tx.query('update savings set voided_at = now() where id = $1', [old.id]);
+        await keepsLocked(old.member_id, u.groupId, (await savingsOf(old.member_id, u.groupId, tx)) - old.amount, tx);
+        await tx.query(`update savings set voided_at = now() where id = $1
+          and exists (select 1 from members m where m.id = savings.member_id and m.group_id = $2)`, [old.id, u.groupId]);
       });
     },
     async loans(u, b) {
@@ -417,38 +484,52 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         need(!over || reason,
           `Too much. You and your guarantors can cover up to RWF ${pool}. To ask for more, write a reason. The treasurer checks it and the manager decides.`, 400);
         const l = await one(`insert into loans (member_id, amount, interest_rate, interest_type, months, over_limit, limit_amount, limit_reason)
-          values ($1, $2, $3, 'reducing', $4, $5, $6, $7) returning id`,
-          [u.memberId, amount, g.r, months, over, pool, over ? reason : null], tx);
-        for (const id of [g1, g2]) await tx.query('insert into guarantees (loan_id, member_id) values ($1, $2)', [l.id, id]);
+          select m.id, $2, $3, 'reducing', $4, $5, $6, $7 from members m
+          where m.id = $1 and m.group_id = $8 returning id`,
+          [u.memberId, amount, g.r, months, over, pool, over ? reason : null, u.groupId], tx);
+        for (const id of [g1, g2]) await tx.query(`insert into guarantees (loan_id, member_id)
+          select $1, m.id from members m where m.id = $2 and m.group_id = $3`, [l.id, id, u.groupId]);
       });
     },
     async agree(u, b) {
       const loanId = whole(b.loanId);
       await db.transaction(async (tx: any) => {
-        const g = await one(`select g.status, l.status as loan from guarantees g join loans l on l.id = g.loan_id
-          where g.loan_id = $1 and g.member_id = $2`, [loanId, u.memberId], tx);
+        const g = await one(`select g.status, l.status as loan from guarantees g
+          join loans l on l.id = g.loan_id join members owner on owner.id = l.member_id
+          where g.loan_id = $1 and g.member_id = $2 and owner.group_id = $3`, [loanId, u.memberId, u.groupId], tx);
         need(g && g.status === 'asked' && g.loan === 'pending');
-        need((await freeOf(u.memberId, tx)) > 0, 'You have no free savings to guarantee with', 400);
-        await tx.query(`update guarantees set status = 'agreed', decided_on = $3 where loan_id = $1 and member_id = $2`,
-          [loanId, u.memberId, today()]);
+        need((await freeOf(u.memberId, u.groupId, tx)) > 0, 'You have no free savings to guarantee with', 400);
+        await tx.query(`update guarantees set status = 'agreed', decided_on = $3
+          where loan_id = $1 and member_id = $2 and exists (
+            select 1 from loans l join members owner on owner.id = l.member_id
+            join members guarantor on guarantor.id = guarantees.member_id
+            where l.id = guarantees.loan_id and owner.group_id = $4 and guarantor.group_id = owner.group_id)`,
+        [loanId, u.memberId, today(), u.groupId]);
       });
     },
     async decline(u, b) {
       const loanId = whole(b.loanId);
       await db.transaction(async (tx: any) => {
-        const g = await one(`select g.status, l.status as loan from guarantees g join loans l on l.id = g.loan_id
-          where g.loan_id = $1 and g.member_id = $2`, [loanId, u.memberId], tx);
+        const g = await one(`select g.status, l.status as loan from guarantees g
+          join loans l on l.id = g.loan_id join members owner on owner.id = l.member_id
+          where g.loan_id = $1 and g.member_id = $2 and owner.group_id = $3`, [loanId, u.memberId, u.groupId], tx);
         need(g && g.status === 'asked' && g.loan === 'pending');
-        await tx.query(`update guarantees set status = 'declined', decided_on = $3 where loan_id = $1 and member_id = $2`,
-          [loanId, u.memberId, today()]);
-        await tx.query(`update loans set status = 'rejected' where id = $1`, [loanId]);
+        await tx.query(`update guarantees set status = 'declined', decided_on = $3
+          where loan_id = $1 and member_id = $2 and exists (
+            select 1 from loans l join members owner on owner.id = l.member_id
+            join members guarantor on guarantor.id = guarantees.member_id
+            where l.id = guarantees.loan_id and owner.group_id = $4 and guarantor.group_id = owner.group_id)`,
+        [loanId, u.memberId, today(), u.groupId]);
+        await tx.query(`update loans set status = 'rejected' where id = $1 and exists (
+          select 1 from members m where m.id = loans.member_id and m.group_id = $2)`, [loanId, u.groupId]);
       });
     },
     async review(u, b) {
       const l = await loanOf(u, b.loanId);
       need(l.status === 'pending' && mayReview(u, await person(u, l.member_id)));
-      need(await allAgreed(l.id), 'Both guarantors must agree first', 400);
-      await db.query(`update loans set status = 'reviewed', reviewed_by = $1 where id = $2`, [u.id, l.id]);
+      need(await allAgreed(l.id, u.groupId), 'Both guarantors must agree first', 400);
+      await db.query(`update loans set status = 'reviewed', reviewed_by = $1 where id = $2 and exists (
+        select 1 from members m where m.id = loans.member_id and m.group_id = $3)`, [u.id, l.id, u.groupId]);
     },
     async approve(u, b) {
       await db.transaction(async (tx: any) => {
@@ -456,40 +537,48 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         need(l.status === 'reviewed' && may(u, 'approveLoan', l.member_id));
         const max = cycleInfo((await group(u.groupId, tx)).s, today()).maxMonths;
         need(l.months <= max, `Too long for this month. Most allowed now: ${max} months. Reject it and ask again.`, 400);
-        const gs = await all(`select member_id from guarantees where loan_id = $1 and status = 'agreed' order by member_id`, [l.id], tx);
+        const gs = await all(`select g.member_id from guarantees g join members guarantor on guarantor.id = g.member_id
+          where g.loan_id = $1 and guarantor.group_id = $2 and g.status = 'agreed' order by g.member_id`, [l.id, u.groupId], tx);
         need(gs.length === 2, 'Both guarantors must agree first', 400);
         const ids = [Number(l.member_id), gs[0].member_id, gs[1].member_id];
         const free: number[] = [];
-        for (const id of ids) free.push(await freeOf(id, tx));
+        for (const id of ids) free.push(await freeOf(id, u.groupId, tx));
         // Above the limit only when the borrower asked for it. The manager judges and may break the rule.
         need(l.over_limit || Number(l.amount) <= free.reduce((a, c) => a + c, 0), 'Savings no longer cover this loan. Reject it.', 400);
         const shares = lockShares(Number(l.amount), free);
         for (let i = 0; i < 3; i++) {
-          await tx.query('insert into pledges (loan_id, member_id, role, amount) values ($1,$2,$3,$4)',
-            [l.id, ids[i], i === 0 ? 'borrower' : 'guarantor', shares[i]]);
+          await tx.query(`insert into pledges (loan_id, member_id, role, amount)
+            select $1, m.id, $3, $4 from members m where m.id = $2 and m.group_id = $5`,
+          [l.id, ids[i], i === 0 ? 'borrower' : 'guarantor', shares[i], u.groupId]);
         }
-        await tx.query(`update loans set status = 'approved', approved_by = $1, start_date = $2 where id = $3`,
-          [u.id, today(), l.id]);
+        await tx.query(`update loans set status = 'approved', approved_by = $1, start_date = $2 where id = $3 and exists (
+          select 1 from members m where m.id = loans.member_id and m.group_id = $4)`,
+        [u.id, today(), l.id, u.groupId]);
       });
     },
     async reject(u, b) {
       const l = await loanOf(u, b.loanId);
       const p = await person(u, l.member_id);
       need((l.status === 'pending' && mayReview(u, p)) || (l.status === 'reviewed' && may(u, 'approveLoan', p.id)));
-      await db.query(`update loans set status = 'rejected' where id = $1`, [l.id]);
+      await db.query(`update loans set status = 'rejected' where id = $1 and exists (
+        select 1 from members m where m.id = loans.member_id and m.group_id = $2)`, [l.id, u.groupId]);
     },
     async charge(u, b) {
       const l = await loanOf(u, b.loanId);
       need(l.status === 'approved' && mayRecord(u, await person(u, l.member_id)));
-      await db.query('insert into charges (loan_id, amount, reason) values ($1, $2, $3)',
-        [l.id, whole(b.amount), text(b.reason, 'a reason')]);
+      await db.query(`insert into charges (loan_id, amount, reason)
+        select l.id, $2, $3 from loans l join members m on m.id = l.member_id
+        where l.id = $1 and m.group_id = $4`, [l.id, whole(b.amount), text(b.reason, 'a reason'), u.groupId]);
     },
     async approveCharge(u, b) {
-      const c = await one('select * from charges where id = $1', [whole(b.chargeId)]);
+      const c = await one(`select c.* from charges c join loans l on l.id = c.loan_id
+        join members m on m.id = l.member_id where c.id = $1 and m.group_id = $2`, [whole(b.chargeId), u.groupId]);
       need(c, 'Charge not found', 404);
       const l = await loanOf(u, c.loan_id);
       need(l.status === 'approved' && may(u, 'approveCharge', l.member_id));
-      await db.query('update charges set approved = true where id = $1', [c.id]);
+      await db.query(`update charges set approved = true where id = $1 and exists (
+        select 1 from loans l join members m on m.id = l.member_id
+        where l.id = charges.loan_id and m.group_id = $2)`, [c.id, u.groupId]);
     },
     async repay(u, b) {
       await db.transaction(async (tx: any) => {
@@ -502,8 +591,11 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
           charges: s.charges, interest: s.interest + s.capitalized, principal: s.principal,
         });
         await tx.query(`insert into repayments (loan_id, amount, charges, interest, principal, excess, paid_on)
-          values ($1,$2,$3,$4,$5,$6,$7)`, [l.id, amount, a.charges, a.interest, a.principal, a.excess, today()]);
-        if (amount === s.total) await tx.query(`update loans set status = 'paid' where id = $1`, [l.id]);
+          select l.id, $2,$3,$4,$5,$6,$7 from loans l join members m on m.id = l.member_id
+          where l.id = $1 and m.group_id = $8`,
+        [l.id, amount, a.charges, a.interest, a.principal, a.excess, today(), u.groupId]);
+        if (amount === s.total) await tx.query(`update loans set status = 'paid' where id = $1 and exists (
+          select 1 from members m where m.id = loans.member_id and m.group_id = $2)`, [l.id, u.groupId]);
       });
     },
   };
@@ -544,17 +636,24 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         return res.end(readFileSync(new URL('./index.html', import.meta.url)));
       }
       const path = (req.url ?? '').replace('/api/', '');
-      if (req.method === 'GET' && path === 'group-name') {
-        const group = await one('select name from groups order by id limit 1');
-        return send(200, { name: group?.name ?? null });
-      }
       if (req.method === 'GET' && path === 'state') {
         const u = await userOf(req);
+        if (u?.role === 'super_admin') return send(200, { user: u, isSuperAdmin: true });
         if (u) {
           await settleOverdue();
           return send(200, await state(u));
         }
-        return send(200, { needsSetup: !(await one('select 1 from users limit 1')) });
+        return send(200, { needsSetup: !(await one('select 1 from groups limit 1')) });
+      }
+      if (req.method === 'GET' && path === 'admin-groups') {
+        const u = await userOf(req);
+        need(u?.role === 'super_admin', 'Not allowed', u ? 403 : 401);
+        const groups = await all(`select g.id, g.name, g.status, g.subscription_expires_at::text as "subscriptionExpiresAt",
+          u.phone as "managerPhone", m.name as "managerName"
+          from groups g left join users u on u.group_id = g.id and u.role = 'manager'
+          left join members m on m.id = u.member_id and m.group_id = g.id
+          order by g.name, g.id`);
+        return send(200, { groups });
       }
       need(req.method === 'POST', 'Not found', 404);
       const b = await body(req);
@@ -565,22 +664,38 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         const start = dateText(b.start);
         const value = whole(b.value), startShares = whole(b.startShares, 1000);
         await db.transaction(async (tx: any) => {
-          need(!(await one('select 1 from users limit 1', [], tx)), 'Already set up');
+          need(!(await one('select 1 from groups limit 1', [], tx)), 'Already set up');
           const g = await one(`insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
             values ($1, $2, 'reducing', $3, $4, $5) returning id`, [text(b.group, 'a group name'), rate, start, value, startShares], tx);
           await addPerson(tx, g.id, b, 'manager', startShares);
         });
         return send(200, {});
       }
+      if (path === 'register') {
+        const name = text(b.group, 'a group name');
+        const manager = { name: text(b.name, 'a manager name'), phone: text(b.phone, 'a phone number'), password: b.password };
+        hash(manager.password);
+        const g = await db.transaction(async (tx: any) => {
+          const created = await one(`insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
+            values ($1, 2, 'reducing', $2, 0, 0) returning id`, [name, today()], tx);
+          await addPerson(tx, created.id, manager, 'manager', 0);
+          return created;
+        });
+        const admin = await one('select id from users where group_id = $1 and phone = $2', [g.id, manager.phone]);
+        return signIn(admin.id);
+      }
       if (path === 'login') {
+        await ensureSuperAdmin();
         const phone = String(b.phone ?? '').trim();
         const f = fails.get(phone);
         need(!f || f.n < 5 || f.until < Date.now(), 'Too many tries. Wait 15 minutes.', 429);
-        const row = await one('select id, password_hash h from users where phone = $1', [phone]);
+        const row = await one(`select u.id, u.password_hash h, u.role, g.status, g.subscription_expires_at::text
+          from users u left join groups g on g.id = u.group_id where u.phone = $1`, [phone]);
         if (!row || !matches(b.password, row.h)) {
           fails.set(phone, { n: f && f.until > Date.now() ? f.n + 1 : 1, until: Date.now() + 900_000 });
           throw new Bad('Wrong phone or password', 401);
         }
+        if (row.role !== 'super_admin') unavailableGroup(row);
         fails.delete(phone);
         return signIn(row.id);
       }
@@ -590,6 +705,27 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       }
       const u = await userOf(req);
       need(u, 'Please log in', 401);
+      if (path === 'admin-group') {
+        need(u!.role === 'super_admin');
+        const id = whole(b.groupId);
+        const status = text(b.status, 'a group status');
+        need(status === 'active' || status === 'suspended', 'Pick active or suspended', 400);
+        const expires = b.subscriptionExpiresAt ? dateText(b.subscriptionExpiresAt) : null;
+        const updated = await one(`update groups set status = $1, subscription_expires_at = $2
+          where id = $3 returning id`, [status, expires, id]);
+        need(updated, 'Group not found', 404);
+        return send(200, {});
+      }
+      if (path === 'reset-password') {
+        need(u!.role === 'manager' || u!.role === 'super_admin');
+        const phone = text(b.phone, 'a phone number');
+        const user = u!.role === 'super_admin'
+          ? await one("select id from users where phone = $1 and role <> 'super_admin'", [phone])
+          : await one("select id from users where phone = $1 and group_id = $2 and role <> 'super_admin'", [phone, u!.groupId]);
+        need(user, 'User not found in your group', 404);
+        await db.query('update users set password_hash = $1 where id = $2', [hash(b.password), user.id]);
+        return send(200, {});
+      }
       if (path === 'limit') {
         need(may(u!, 'requestLoan', u!.memberId));
         return send(200, { limit: await poolOf(u!, whole(b.g1), whole(b.g2)) });

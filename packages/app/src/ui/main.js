@@ -1,12 +1,13 @@
 // Menu, page switching, login and first setup.
 let S = null;
-let groupName = 'Ikimina Pro';
+let registering = false;
 const side = document.querySelector('#side'), menu = document.querySelector('#menu');
 const PAGES = [
   { id: 'dashboard', label: () => 'Dashboard', render: pageDashboard },
   { id: 'members', label: u => (u.role === 'member' ? 'My savings' : 'Members'), render: pageMembers },
   { id: 'loans', label: () => 'Loans', render: pageLoans },
   { id: 'settings', label: () => 'Settings', render: pageSettings },
+  { id: 'admin', label: () => 'Groups', render: pageAdmin },
 ];
 const here = () => (location.hash || '#dashboard').slice(1);
 menu.onclick = () => side.classList.toggle('open');
@@ -92,37 +93,53 @@ function draw() {
     side.hidden = menu.hidden = true;
     const card = el('section', { className: 'signin-card' },
       el('div', { className: 'signin-mark' }, signinIcon('lock')),
-      el('p', { className: 'signin-eyebrow' }, 'Welcome back'),
-      el('h2', { className: 'signin-title' }, groupName),
-      el('p', { className: 'signin-tagline' }, 'Ikimina Pro'),
-      el('p', { className: 'signin-intro' }, 'Sign in to securely access your group account.'));
+      el('p', { className: 'signin-eyebrow' }, registering ? 'New group' : 'Welcome back'),
+      el('h2', { className: 'signin-title' }, 'Ikimina Pro'),
+      el('p', { className: 'signin-tagline' }, registering ? 'Create your group account' : 'Savings group management'));
     card.setAttribute('aria-label', 'Sign in');
-    card.append(msg, loginForm(), el('p', { className: 'signin-footnote' }, 'A trusted space for your community savings.'));
+    card.append(msg);
+    if (registering) {
+      card.append(el('p', { className: 'signin-intro' }, 'Register your group to get started.'),
+        form('register', [['group', 'Group name'], ['name', 'Manager name'], ['phone', 'Phone number', 'tel'],
+          ['password', 'Password (8+)', 'password']], 'Register group'),
+        el('button', { type: 'button', onclick: () => { registering = false; draw(); } }, 'Back to sign in'));
+    } else {
+      card.append(el('p', { className: 'signin-intro' }, 'Sign in to securely access your group account.'),
+        loginForm(),
+        el('button', { type: 'button', onclick: () => { registering = true; draw(); } }, 'Register a group'),
+        el('p', { className: 'signin-footnote' }, 'A trusted space for your community savings.'));
+    }
     return app.replaceChildren(card);
   }
   document.querySelector('#shell').before(msg);
   side.hidden = menu.hidden = false;
-  const u = S.user, page = PAGES.find(p => p.id === here()) || PAGES[0];
+  const u = S.user;
+  const pages = u.role === 'super_admin' ? PAGES.filter(p => p.id === 'admin') : PAGES.filter(p => p.id !== 'admin');
+  const page = pages.find(p => p.id === here()) || pages[0];
+  const brand = u.role === 'super_admin' ? 'Ikimina Pro' : S.group.name;
+  document.title = brand;
+  document.querySelector('#brand-name').textContent = brand;
   side.replaceChildren(
     el('p', { className: 'soft' }, `${u.name} (${u.role})`),
-    ...PAGES.map(p => el('button', { className: p.id === page.id ? 'on' : '', onclick: () => { location.hash = p.id; } }, p.label(u))),
+    ...pages.map(p => el('button', { className: p.id === page.id ? 'on' : '', onclick: () => { location.hash = p.id; } }, p.label(u))),
     el('button', { className: 'out', onclick: () => post('logout', {}) }, 'Log out'));
   app.replaceChildren(el('h2', {}, page.label(u)), ...page.render(S));
 }
-async function loadGroupName() {
-  try {
-    const response = await fetch('/api/group-name');
-    if (!response.ok) throw new Error('Could not load group name');
-    const data = await response.json();
-    if (typeof data.name === 'string' && data.name.trim()) groupName = data.name;
-  } catch {
-    groupName = 'Ikimina Pro';
-  }
-  document.title = groupName;
-  document.querySelector('#brand-name').textContent = groupName;
-}
 async function load() {
-  S = await (await fetch('/api/state')).json();
+  const response = await fetch('/api/state');
+  const state = await response.json();
+  if (!response.ok) {
+    S = { needsSetup: false, user: null };
+    msg.textContent = state.error || 'Unable to load your group. Please sign in again.';
+    msg.className = 'err';
+    return draw();
+  }
+  S = state;
+  if (S.isSuperAdmin) {
+    const response = await fetch('/api/admin-groups');
+    if (!response.ok) throw new Error('Could not load groups');
+    S.groups = (await response.json()).groups;
+  }
   draw();
 }
-loadGroupName().then(load);
+load();
