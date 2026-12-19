@@ -1,4 +1,4 @@
-export type Role = 'manager' | 'treasurer' | 'member';
+export type Role = 'manager' | 'treasurer' | 'member' | 'super_admin';
 export type Action = 'addMember' | 'requestLoan' | 'reviewLoan' | 'approveLoan'
   | 'approveCharge' | 'recordSaving' | 'recordRepayment' | 'viewRecords';
 
@@ -6,6 +6,7 @@ const allowed: Record<Role, Action[]> = {
   manager: ['addMember', 'requestLoan', 'reviewLoan', 'approveLoan', 'approveCharge', 'viewRecords'],
   treasurer: ['requestLoan', 'reviewLoan', 'recordSaving', 'recordRepayment', 'viewRecords'],
   member: ['requestLoan', 'viewRecords'],
+  super_admin: [],
 };
 
 export function can(

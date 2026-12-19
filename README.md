@@ -1,5 +1,22 @@
 # IKIMINA-PRO-
 
+## Groups and administration
+
+Groups can register from the sign-in page. New groups start with the default
+interest rate and configure their share value and cycle from Settings. User
+accounts and financial records are scoped to their group; group names are
+returned only to signed-in group users.
+
+Set `SUPER_ADMIN_PHONE` and `SUPER_ADMIN_PASSWORD` in the server environment to
+bootstrap the platform administrator account on its first login. Choose a phone
+number not already used by a group account. The super-admin can suspend or
+reactivate groups, set or clear a subscription expiry date, and reset manager
+passwords. A group manager can reset passwords for users in their own group.
+Share temporary passwords with users through a separate secure channel.
+
+Existing groups remain active with no subscription expiry after migration.
+Suspended and expired groups are blocked at sign-in and on subsequent requests.
+
 ## Storage
 
 The server uses Firestore by default. Set `FIREBASE_PROJECT_ID` (or

@@ -1,30 +1,69 @@
 import { PGlite } from '@electric-sql/pglite';
+import { randomBytes, scryptSync } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { createApp, migrate } from './app';
 
-test('public group-name endpoint exposes only the group name', async () => {
+test('migration preserves an existing group, login, and financial data', async () => {
+  const db = new PGlite();
+  await db.exec('create table migrations (name text primary key)');
+  const names = ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql',
+    '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql'];
+  for (const name of names) {
+    const sql = await (await import('node:fs/promises')).readFile(new URL(`../../db/src/${name}`, import.meta.url), 'utf8');
+    await db.exec(sql);
+    await db.query('insert into migrations (name) values ($1)', [name]);
+  }
+  const salt = randomBytes(16).toString('hex');
+  const password = `${salt}:${scryptSync('password1', salt, 32).toString('hex')}`;
+  await db.exec(`
+    insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
+      values ('Existing Group', 2, 'reducing', '2026-03-01', 1000, 1);
+    insert into members (group_id, name, phone, joined_on, shares)
+      values (1, 'Existing Manager', '300', '2026-03-01', 1);
+  `);
+  await db.query(`insert into users (group_id, member_id, phone, password_hash, role)
+    values (1, 1, '300', $1, 'manager')`, [password]);
+  await db.exec('insert into savings (member_id, amount) values (1, 12000)');
+  await migrate(db);
+
+  const server = createApp(db, 'code');
+  await new Promise<void>(done => server.listen(0, done));
+  const url = `http://localhost:${(server.address() as any).port}/api/`;
+  const login = await fetch(url + 'login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ phone: '300', password: 'password1' }),
+  });
+  const state = await (await fetch(url + 'state', { headers: { cookie: login.headers.get('set-cookie')?.split(';')[0] ?? '' } })).json() as any;
+  expect(login.status).toBe(200);
+  expect(state.group.name).toBe('Existing Group');
+  expect(state.user.role).toBe('manager');
+  expect(state.members[0].savings).toBe(12000);
+  server.close();
+});
+
+test('new groups register and group names are private', async () => {
   const db = new PGlite();
   await migrate(db);
   const server = createApp(db, 'code');
   await new Promise<void>(done => server.listen(0, done));
   const url = `http://localhost:${(server.address() as any).port}/api/`;
 
-  const noGroup = await (await fetch(url + 'group-name')).json() as any;
-  expect(noGroup).toEqual({ name: null });
-  await fetch(url + 'setup', {
+  expect((await fetch(url + 'group-name')).status).toBe(404);
+  const registration = await fetch(url + 'register', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      code: 'code', group: 'GIRUBUKIRE', rate: 2, value: 1000, startShares: 1,
-      start: '2026-03-01', name: 'Manager', phone: '1', password: 'password1',
-    }),
+    body: JSON.stringify({ group: 'GIRUBUKIRE', name: 'Manager', phone: '1', password: 'password1', role: 'super_admin' }),
   });
-
-  const response = await fetch(url + 'group-name');
-  const group = await response.json() as any;
-  expect(response.status).toBe(200);
-  expect(group).toEqual({ name: 'GIRUBUKIRE' });
-  expect(Object.keys(group)).toEqual(['name']);
+  expect(registration.status).toBe(200);
+  const publicState = await (await fetch(url + 'state')).json() as any;
+  expect(publicState.group).toBeUndefined();
+  const state = await (await fetch(url + 'state', {
+    headers: { cookie: registration.headers.get('set-cookie')?.split(';')[0] ?? '' },
+  })).json() as any;
+  expect(state.group.name).toBe('GIRUBUKIRE');
+  expect(state.user.role).toBe('manager');
+  const page = await fetch(url.replace('/api/', '/'));
+  expect(await page.text()).toContain('Ikimina Pro');
   server.close();
 });
 
