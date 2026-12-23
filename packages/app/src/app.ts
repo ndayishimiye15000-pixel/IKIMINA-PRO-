@@ -11,7 +11,7 @@ type User = { id: number; role: Role; groupId: number; memberId: number; name: s
 
 export async function migrate(db: any) {
   await db.exec('create table if not exists migrations (name text primary key)');
-  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql', '011_multi_tenant.sql']) {
+  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql', '011_multi_tenant.sql', '012_audit_logs.sql']) {
     const done = await db.query('select 1 from migrations where name = $1', [name]);
     if (done.rows.length) continue;
     const sql = readFileSync(new URL(`../../db/src/${name}`, import.meta.url), 'utf8');
@@ -36,6 +36,11 @@ const whole = (v: unknown, max = 1_000_000_000) => {
 const text = (v: unknown, label: string) => {
   const s = String(v ?? '').trim();
   need(s && s.length <= 100, `Enter ${label}`, 400);
+  return s;
+};
+const groupName = (v: unknown) => {
+  const s = String(v ?? '').trim();
+  need(s.length >= 2 && s.length <= 60, 'Group name must be 2 to 60 characters', 400);
   return s;
 };
 const dateText = (v: unknown) => {
@@ -655,6 +660,39 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
           order by g.name, g.id`);
         return send(200, { groups });
       }
+      if (req.method === 'PUT' && path === 'group/name') {
+        const b = await body(req);
+        need(!Object.hasOwn(b, 'group_id') && !Object.hasOwn(b, 'groupId'), 'group_id must not be sent in the request body', 400);
+        const u = await userOf(req);
+        need(u, 'Please log in', 401);
+        need(u!.role === 'manager', 'Only the group manager can rename this group', 403);
+        const name = groupName(b.name);
+        const old = await one('select name from groups where id = $1', [u!.groupId]);
+        need(old, 'Group not found', 404);
+        await db.transaction(async (tx: any) => {
+          await tx.query('update groups set name = $1 where id = $2', [name, u!.groupId]);
+          await tx.query(`insert into audit_logs (user_id, action, record_type, record_id, old_values, new_values)
+            values ($1, 'rename_group', 'group', $2, $3, $4)`,
+            [u!.id, u!.groupId, JSON.stringify({ name: old.name }), JSON.stringify({ name })]);
+        });
+        return send(200, { name });
+      }
+      if (req.method === 'PUT' && path === 'admin-group/name') {
+        const b = await body(req);
+        const u = await userOf(req);
+        need(u?.role === 'super_admin', 'Not allowed', u ? 403 : 401);
+        const id = whole(b.groupId);
+        const name = groupName(b.name);
+        const old = await one('select name from groups where id = $1', [id]);
+        need(old, 'Group not found', 404);
+        await db.transaction(async (tx: any) => {
+          await tx.query('update groups set name = $1 where id = $2', [name, id]);
+          await tx.query(`insert into audit_logs (user_id, action, record_type, record_id, old_values, new_values)
+            values ($1, 'rename_group', 'group', $2, $3, $4)`,
+            [u!.id, id, JSON.stringify({ name: old.name }), JSON.stringify({ name })]);
+        });
+        return send(200, { name });
+      }
       need(req.method === 'POST', 'Not found', 404);
       const b = await body(req);
       if (path === 'setup') {
@@ -711,9 +749,17 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         const status = text(b.status, 'a group status');
         need(status === 'active' || status === 'suspended', 'Pick active or suspended', 400);
         const expires = b.subscriptionExpiresAt ? dateText(b.subscriptionExpiresAt) : null;
-        const updated = await one(`update groups set status = $1, subscription_expires_at = $2
-          where id = $3 returning id`, [status, expires, id]);
+        const name = Object.hasOwn(b, 'name') ? groupName(b.name) : null;
+        const old = await one('select name, status, subscription_expires_at::text as expires from groups where id = $1', [id]);
+        need(old, 'Group not found', 404);
+        const updated = await one(`update groups set name = coalesce($1, name),
+          status = $2, subscription_expires_at = $3
+          where id = $4 returning id`, [name, status, expires, id]);
         need(updated, 'Group not found', 404);
+        await db.query(`insert into audit_logs (user_id, action, record_type, record_id, old_values, new_values)
+          values ($1, 'update_group', 'group', $2, $3, $4)`,
+          [u!.id, id, JSON.stringify({ name: old.name, status: old.status, subscriptionExpiresAt: old.expires }),
+            JSON.stringify({ name: name ?? old.name, status, subscriptionExpiresAt: expires })]);
         return send(200, {});
       }
       if (path === 'reset-password') {

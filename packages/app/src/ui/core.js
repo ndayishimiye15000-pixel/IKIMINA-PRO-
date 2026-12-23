@@ -19,6 +19,16 @@ async function post(path, data) {
   return true;
 }
 
+async function put(path, data) {
+  msg.textContent = '';
+  const r = await fetch('/api/' + path, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+  const out = await r.json();
+  if (!r.ok) { msg.textContent = out.error; msg.className = 'err'; return null; }
+  msg.textContent = 'Done';
+  msg.className = '';
+  return out;
+}
+
 function form(path, fields, label, extra = {}) {
   const inputs = fields.map(([name, hint, type = 'text', options = []]) => {
     if (type === 'select') {

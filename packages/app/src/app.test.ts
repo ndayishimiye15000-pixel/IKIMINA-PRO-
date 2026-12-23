@@ -67,6 +67,61 @@ test('new groups register and group names are private', async () => {
   server.close();
 });
 
+test('group names are restricted by role and validated', async () => {
+  const db = new PGlite();
+  await migrate(db);
+  const server = createApp(db, 'code');
+  await new Promise<void>(done => server.listen(0, done));
+  const url = `http://localhost:${(server.address() as any).port}/api/`;
+  const call = async (path: string, method = 'GET', data?: object, cookie = '') => {
+    const r = await fetch(url + path, {
+      method,
+      headers: { 'content-type': 'application/json', cookie },
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0] ?? '', body: await r.json() as any };
+  };
+
+  await call('register', 'POST', { group: 'First Group', name: 'First Manager', phone: '101', password: 'password1' });
+  await call('register', 'POST', { group: 'Second Group', name: 'Second Manager', phone: '202', password: 'password1' });
+  const firstLogin = await call('login', 'POST', { phone: '101', password: 'password1' });
+  const firstCookie = firstLogin.cookie;
+  const secondLogin = await call('login', 'POST', { phone: '202', password: 'password1' });
+  const secondCookie = secondLogin.cookie;
+
+  expect((await call('shares', 'POST', { value: 1000, startShares: 1 }, firstCookie)).status).toBe(200);
+  expect((await call('members', 'POST', { name: 'First Member', phone: '303', password: 'password1', role: 'member', shares: 1 }, firstCookie)).status).toBe(200);
+  const memberLogin = await call('login', 'POST', { phone: '303', password: 'password1' });
+  const memberCookie = memberLogin.cookie;
+
+  expect((await call('group/name', 'PUT', { name: 'Renamed First', group_id: 2 }, firstCookie)).status).toBe(400);
+  expect((await call('group/name', 'PUT', { name: ' ' }, firstCookie)).status).toBe(400);
+  expect((await call('group/name', 'PUT', { name: 'A' }, firstCookie)).status).toBe(400);
+  expect((await call('group/name', 'PUT', { name: 'x'.repeat(61) }, firstCookie)).status).toBe(400);
+  expect((await call('group/name', 'PUT', { name: 'Second Member Rename' }, memberCookie)).status).toBe(403);
+
+  const renamed = await call('group/name', 'PUT', { name: '  Renamed First  ' }, firstCookie);
+  expect(renamed.status).toBe(200);
+  expect(renamed.body.name).toBe('Renamed First');
+  expect((await call('state', 'GET', undefined, firstCookie)).body.group.name).toBe('Renamed First');
+
+  expect((await call('group/name', 'PUT', { name: 'Second Rename' }, secondCookie)).status).toBe(200);
+  expect((await call('state', 'GET', undefined, firstCookie)).body.group.name).toBe('Renamed First');
+  expect((await call('state', 'GET', undefined, secondCookie)).body.group.name).toBe('Second Rename');
+
+  const salt = randomBytes(16).toString('hex');
+  const password = `${salt}:${scryptSync('password1', salt, 32).toString('hex')}`;
+  await db.query(`insert into users (group_id, member_id, phone, password_hash, role)
+    values (null, null, '999', $1, 'super_admin')`, [password]);
+  const adminLogin = await call('login', 'POST', { phone: '999', password: 'password1' });
+  const adminCookie = adminLogin.cookie;
+  const firstId = (await db.query(`select id from groups where name = 'Renamed First'`)).rows[0].id as number;
+  expect((await call('admin-group/name', 'PUT', { groupId: firstId, name: 'Super Renamed' }, adminCookie)).status).toBe(200);
+  const adminGroups = await call('admin-groups', 'GET', undefined, adminCookie);
+  expect(adminGroups.body.groups.find((g: any) => g.id === firstId).name).toBe('Super Renamed');
+  server.close();
+});
+
 test('guarantors, monthly interest, compounding, and charging guarantors', async () => {
   const db = new PGlite();
   await migrate(db);
