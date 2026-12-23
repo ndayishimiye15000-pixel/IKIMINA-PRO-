@@ -1,11 +1,11 @@
 // Pieces used by more than one page.
 function loanForm(c, people) {
-  const f = form('loans', [['amount', 'Amount', 'number'], ['months', `Months (1 to ${c.maxMonths})`, 'number'],
-    ['g1', 'Guarantor 1', 'select', people], ['g2', 'Guarantor 2', 'select', people]], 'Send request');
+  const f = form('loans', [['amount', t('Amount') , 'number'], ['months', t('Months (1 to {months})', { months: c.maxMonths }), 'number'],
+    ['g1', t('Guarantor 1'), 'select', people], ['g2', t('Guarantor 2'), 'select', people]], t('Send request'));
   f.elements.months.min = 1;
   f.elements.months.max = c.maxMonths;
   const info = el('p', { className: 'soft' });
-  const why = el('input', { name: 'reason', placeholder: 'Why do you need more? (short)', maxLength: 100, hidden: true });
+  const why = el('input', { name: 'reason', placeholder: t('Why do you need more? (short)'), maxLength: 100, hidden: true });
   f.insertBefore(info, f.lastChild);
   f.insertBefore(why, f.lastChild);
   let limit = null;
@@ -13,8 +13,8 @@ function loanForm(c, people) {
     const over = limit != null && Number(f.elements.amount.value) > limit;
     why.hidden = !over;
     why.required = over;
-    if (over) info.textContent = `This is above your limit of ${rwf(limit)}. Write a reason. The treasurer will check and the manager will decide.`;
-    else if (limit != null) info.textContent = `With these guarantors you can ask up to ${rwf(limit)}.`;
+    if (over) info.textContent = t('This is above your limit of {amount}. Write a reason. The treasurer will check and the manager will decide.', { amount: rwf(limit) });
+    else if (limit != null) info.textContent = t('With these guarantors you can ask up to {amount}.', { amount: rwf(limit) });
   };
   const refresh = async () => {
     limit = null;
@@ -26,7 +26,7 @@ function loanForm(c, people) {
     const r = await fetch('/api/limit', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ g1: Number(g1), g2: Number(g2) }) });
     const out = await r.json();
-    if (!r.ok) { info.textContent = out.error; return; }
+    if (!r.ok) { info.textContent = t(out.error); return; }
     limit = out.limit;
     check();
   };
@@ -36,66 +36,88 @@ function loanForm(c, people) {
 }
 
 function savingForm(m, sv) {
-  const f = form('savings', [['amount', sv ? `Amount saved (whole shares of ${rwf(sv)})` : 'Amount saved', 'number']], 'Save money', { memberId: m.id });
+  const f = form('savings', [['amount', sv ? t('Amount saved (whole shares of {amount})', { amount: rwf(sv) }) : t('Amount saved'), 'number']], t('Save money'), { memberId: m.id });
   const note = el('p', { className: 'soft' });
   f.insertBefore(note, f.lastChild);
   f.elements.amount.oninput = () => {
     const n = Number(f.elements.amount.value);
     if (!sv || !n) { note.textContent = ''; return; }
     const lo = Math.floor(n / sv) * sv;
-    note.textContent = n % sv === 0 ? `= ${n / sv} share(s)`
-      : `Not whole shares. Use ${lo > 0 ? rwf(lo) + ' or ' : ''}${rwf(lo + sv)}.`;
+    note.textContent = n % sv === 0 ? t('= {count} share(s)', { count: n / sv })
+      : lo > 0 ? t('Not whole shares. Use {lower} or {upper}.', { lower: rwf(lo), upper: rwf(lo + sv) })
+        : t('Not whole shares. Use {upper}.', { upper: rwf(lo + sv) });
   };
   if (m.dues && m.dues.owed > 0) { f.elements.amount.value = m.dues.owed; f.elements.amount.oninput(); }
   return f;
 }
 
 function entryRow(e) {
-  return el('div', { className: 'soft' }, `${e.date}: ${rwf(e.amount)} `,
+  return el('div', { className: 'soft' }, `${formatDate(e.date)}: ${rwf(e.amount)} `,
     el('button', { onclick: () => {
-      const v = prompt('Correct amount (RWF)', e.amount);
+      const v = prompt(t('Correct amount (RWF)'), e.amount);
       if (v) post('editSaving', { savingId: e.id, amount: Number(v) });
-    } }, 'Edit'),
-    el('button', { onclick: () => confirm(`Delete ${rwf(e.amount)} saved on ${e.date}?`) && post('voidSaving', { savingId: e.id }) }, 'Delete'));
+    } }, t('Edit')),
+    el('button', { onclick: () => confirm(t('Delete {amount} saved on {date}?', { amount: rwf(e.amount), date: formatDate(e.date) })) && post('voidSaving', { savingId: e.id }) }, t('Delete')));
 }
 
 function duesLine(d) {
-  const by = d.deadline;
-  if (d.status === 'paid') return 'This month: full shares saved.';
-  if (d.status === 'due') return `This month: save ${rwf(d.owed)} by ${by}.`;
-  return `LATE. Unpaid shares: ${rwf(d.owed)}. Penalty is 5% a month on what is unpaid, and it compounds.`;
+  const by = formatDate(d.deadline);
+  if (d.status === 'paid') return t('This month: full shares saved.');
+  if (d.status === 'due') return t('This month: save {amount} by {date}.', { amount: rwf(d.owed), date: by });
+  return t('LATE. Unpaid shares: {amount}. Penalty is 5% a month on what is unpaid, and it compounds.', { amount: rwf(d.owed) });
 }
 
 function loanBox(l) {
   const has = a => l.actions.includes(a);
-  return el('div', { className: 'box' },
-    el('b', {}, l.name + ': ' + rwf(l.amount)),
-    el('div', { className: 'soft' }, `${l.months} months, ${Number(l.interest_rate)}% a month, ${l.status}`),
-    l.status === 'approved' && el('div', {}, 'Balance: ' + rwf(l.principalLeft)),
-    l.status === 'approved' && el('div', {}, `This month's interest: ${rwf(l.monthInterest)}. Pay by ${l.dueDate}.`),
-    l.capitalized > 0 && el('div', { className: 'soft' }, 'Unpaid interest added to balance: ' + rwf(l.capitalized)),
-    l.overdue && el('div', {}, 'Overdue since ' + l.endDate),
-    l.over_limit && el('div', {}, `Above the limit: asked ${rwf(l.amount)}, savings cover ${rwf(l.limit_amount)}. Reason: ${l.limit_reason}`),
-    l.guarantors.length > 0 && el('div', { className: 'soft' }, 'Guarantors: ' + l.guarantors.map(g => `${g.name} (${g.status})`).join(', ')),
+  const status = el('span', { className: `status status-${l.status}` }, icon(l.status === 'approved' || l.status === 'paid' ? 'check' : 'late'), t(l.status));
+  const summary = el('summary', { className: 'compact-summary' },
+    el('span', { className: 'summary-person' }, el('b', {}, rawText(l.name)), el('span', { className: 'soft' }, `${l.months} ${t('months')}`)),
+    el('span', { className: 'summary-facts' }, el('strong', {}, rwf(l.amount)), status));
+  const details = el('div', { className: 'card-details' },
+    el('div', { className: 'soft loan-meta' }, t('{months} months, {rate}% a month', { months: l.months, rate: Number(l.interest_rate) })),
+    l.status === 'approved' && el('div', {}, t('Balance: {amount}', { amount: rwf(l.principalLeft) })),
+    l.status === 'approved' && el('div', {}, t("This month's interest: {amount}. Pay by {date}.", { amount: rwf(l.monthInterest), date: formatDate(l.dueDate) })),
+    l.capitalized > 0 && el('div', { className: 'soft' }, t('Unpaid interest added to balance: {amount}', { amount: rwf(l.capitalized) })),
+    l.overdue && el('div', {}, t('Overdue since {date}', { date: formatDate(l.endDate) })),
+    l.over_limit && el('div', {}, t('Above the limit: asked {amount}, savings cover {limit}. Reason: {reason}', { amount: rwf(l.amount), limit: rwf(l.limit_amount), reason: l.limit_reason })),
+    l.guarantors.length > 0 && el('div', { className: 'soft' }, t('Guarantors: {people}', { people: l.guarantors.map(g => `${g.name} (${t(g.status)})`).join(', ') })),
     l.status === 'pending' && l.guarantors.length > 0 && !l.actions.includes('review') &&
-      el('div', {}, 'Waiting for both guarantors to agree.'),
+      el('div', {}, t('Waiting for both guarantors to agree.')),
     l.status === 'approved' && l.locked.length > 0 &&
-      el('div', { className: 'soft' }, 'Locked savings: ' + l.locked.map(x => `${x.name} ${rwf(x.amount)}`).join(', ')),
-    ...l.taken.map(x => el('div', {}, `Taken from savings on ${x.date}: ${x.name} ${rwf(x.amount)}`)),
-    l.left != null && el('div', {}, 'Left to pay: ' + rwf(l.left)),
-    ...l.charges.map(c => el('div', {}, `Charge ${rwf(c.amount)}: ${c.reason} (${c.approved ? 'approved' : 'waiting'}) `,
+      el('div', { className: 'soft' }, t('Locked savings: {people}', { people: l.locked.map(x => `${x.name} ${rwf(x.amount)}`).join(', ') })),
+    ...l.taken.map(x => el('div', {}, t('Taken from savings on {date}: {name} {amount}', { date: formatDate(x.date), name: x.name, amount: rwf(x.amount) }))),
+    l.left != null && el('div', {}, t('Left to pay: {amount}', { amount: rwf(l.left) })),
+    ...l.charges.map(c => el('div', {}, t('Charge {amount}: {reason} ({status})', { amount: rwf(c.amount), reason: c.reason, status: t(c.approved ? 'approved' : 'waiting') }),
       !c.approved && l.status === 'approved' && has('approveCharge') &&
-        el('button', { onclick: () => post('approveCharge', { chargeId: c.id }) }, 'Approve charge'))),
+        el('button', { onclick: () => post('approveCharge', { chargeId: c.id }) }, t('Approve charge')))),
     ...['review', 'approve', 'reject'].filter(has).map(a =>
       el('button', {
-        onclick: () => confirm(a === 'approve' && l.over_limit ? 'This loan is above the limit. Approve it as an exception?' : a + ' this loan?')
+        onclick: () => confirm(a === 'approve' && l.over_limit ? t('This loan is above the limit. Approve it as an exception?') : t('{action} this loan?', { action: t(a) }))
           && post(a, { loanId: l.id }),
-      }, a === 'approve' && l.over_limit ? 'Approve (above limit)' : a[0].toUpperCase() + a.slice(1))),
-    has('repay') && form('repay', [['amount', 'Amount paid', 'number']], 'Save payment', { loanId: l.id }),
-    has('charge') && form('charge', [['amount', 'Charge amount', 'number'], ['reason', 'Reason']], 'Add charge', { loanId: l.id }));
+      }, a === 'approve' && l.over_limit ? t('Approve (above limit)') : t(a))),
+    has('repay') && form('repay', [['amount', t('Amount paid'), 'number']], t('Save payment'), { loanId: l.id }),
+    has('charge') && form('charge', [['amount', t('Charge amount'), 'number'], ['reason', t('Reason')]], t('Add charge'), { loanId: l.id }));
+  return el('details', { className: 'box compact-card', open: !matchMedia('(max-width: 600px)').matches }, summary, details);
 }
 
 function card(label, value, hint) {
-  return el('div', { className: 'box' }, el('div', { className: 'soft' }, label), el('div', { className: 'sum' }, value),
+  const titleIcon = /savings|saving/i.test(label) ? 'savings' : /profit|return/i.test(label) ? 'profit'
+    : /loan/i.test(label) ? 'loans' : /late|penalty/i.test(label) ? 'late' : 'dashboard';
+  const shown = String(value);
+  const number = Number(shown.replace(/[^\d]/g, ''));
+  const countable = Number.isSafeInteger(number) && number > 0 && (/^RWF /.test(shown) || /^\d+$/.test(shown));
+  const count = el('span', { className: 'count-value', ariaLabel: shown }, shown);
+  if (countable && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const started = performance.now();
+    const currency = shown.startsWith('RWF ');
+    const tick = now => {
+      const progress = Math.min(1, (now - started) / 600);
+      const current = Math.floor(number * progress);
+      count.textContent = currency ? rwf(current) : new Intl.NumberFormat(uiLanguage === 'rw' ? 'rw-RW' : 'en-RW').format(current);
+      if (progress < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+  return el('div', { className: 'box' }, el('div', { className: 'soft card-title' }, icon(titleIcon), t(label)), el('div', { className: 'sum' }, count),
     hint && el('div', { className: 'soft' }, hint));
 }
