@@ -53,11 +53,11 @@ function savingForm(m, sv) {
 
 function entryRow(e) {
   return el('div', { className: 'soft' }, `${formatDate(e.date)}: ${rwf(e.amount)} `,
-    el('button', { onclick: () => {
+    el('button', { iconName: 'memberEdit', onclick: () => {
       const v = prompt(t('Correct amount (RWF)'), e.amount);
       if (v) post('editSaving', { savingId: e.id, amount: Number(v) });
     } }, t('Edit')),
-    el('button', { onclick: () => confirm(t('Delete {amount} saved on {date}?', { amount: rwf(e.amount), date: formatDate(e.date) })) && post('voidSaving', { savingId: e.id }) }, t('Delete')));
+    el('button', { iconName: 'savingsVoid', onclick: () => confirm(t('Delete {amount} saved on {date}?', { amount: rwf(e.amount), date: formatDate(e.date) })) && post('voidSaving', { savingId: e.id }) }, t('Delete')));
 }
 
 function duesLine(d) {
@@ -69,7 +69,8 @@ function duesLine(d) {
 
 function loanBox(l) {
   const has = a => l.actions.includes(a);
-  const status = el('span', { className: `status status-${l.status}` }, icon(l.status === 'approved' || l.status === 'paid' ? 'check' : 'late'), t(l.status));
+  const statusIcons = { pending: 'pending', approved: 'approved', rejected: 'rejected', paid: 'paid', late: 'late' };
+  const status = el('span', { className: `status status-${l.status}` }, icon(statusIcons[l.status] || 'loanRequest'), t(l.status));
   const summary = el('summary', { className: 'compact-summary' },
     el('span', { className: 'summary-person' }, el('b', {}, rawText(l.name)), el('span', { className: 'soft' }, `${l.months} ${t('months')}`)),
     el('span', { className: 'summary-facts' }, el('strong', {}, rwf(l.amount)), status));
@@ -84,14 +85,15 @@ function loanBox(l) {
     l.status === 'pending' && l.guarantors.length > 0 && !l.actions.includes('review') &&
       el('div', {}, t('Waiting for both guarantors to agree.')),
     l.status === 'approved' && l.locked.length > 0 &&
-      el('div', { className: 'soft' }, t('Locked savings: {people}', { people: l.locked.map(x => `${x.name} ${rwf(x.amount)}`).join(', ') })),
-    ...l.taken.map(x => el('div', {}, t('Taken from savings on {date}: {name} {amount}', { date: formatDate(x.date), name: x.name, amount: rwf(x.amount) }))),
+      el('div', { className: 'soft' }, icon('pledge'), t('Locked savings: {people}', { people: l.locked.map(x => `${x.name} ${rwf(x.amount)}`).join(', ') })),
+    ...l.taken.map(x => el('div', {}, icon('deduction'), t('Taken from savings on {date}: {name} {amount}', { date: formatDate(x.date), name: x.name, amount: rwf(x.amount) }))),
     l.left != null && el('div', {}, t('Left to pay: {amount}', { amount: rwf(l.left) })),
     ...l.charges.map(c => el('div', {}, t('Charge {amount}: {reason} ({status})', { amount: rwf(c.amount), reason: c.reason, status: t(c.approved ? 'approved' : 'waiting') }),
       !c.approved && l.status === 'approved' && has('approveCharge') &&
-        el('button', { onclick: () => post('approveCharge', { chargeId: c.id }) }, t('Approve charge')))),
+        el('button', { iconName: 'approve', onclick: () => post('approveCharge', { chargeId: c.id }) }, t('Approve charge')))),
     ...['review', 'approve', 'reject'].filter(has).map(a =>
       el('button', {
+        iconName: a,
         onclick: () => confirm(a === 'approve' && l.over_limit ? t('This loan is above the limit. Approve it as an exception?') : t('{action} this loan?', { action: t(a) }))
           && post(a, { loanId: l.id }),
       }, a === 'approve' && l.over_limit ? t('Approve (above limit)') : t(a))),
@@ -101,7 +103,8 @@ function loanBox(l) {
 }
 
 function card(label, value, hint) {
-  const titleIcon = /savings|saving/i.test(label) ? 'savings' : /profit|return/i.test(label) ? 'profit'
+  const titleIcon = /monthly saving/i.test(label) ? 'savingsMonthly'
+    : /shares/i.test(label) ? 'shares' : /savings|saving/i.test(label) ? 'savings' : /profit|return/i.test(label) ? 'profit'
     : /loan/i.test(label) ? 'loans' : /late|penalty/i.test(label) ? 'late' : 'dashboard';
   const shown = String(value);
   const number = Number(shown.replace(/[^\d]/g, ''));

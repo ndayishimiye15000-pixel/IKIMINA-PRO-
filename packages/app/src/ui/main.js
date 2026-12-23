@@ -2,6 +2,7 @@
 let S = null;
 let registering = false;
 const side = document.querySelector('#side'), menu = document.querySelector('#menu');
+const topActions = document.querySelector('#top-actions');
 const PAGES = [
   { id: 'dashboard', label: () => t('Dashboard'), icon: 'dashboard', render: pageDashboard },
   { id: 'members', label: u => t(u.role === 'member' ? 'My savings' : 'Members'), icon: 'members', render: pageMembers },
@@ -116,15 +117,18 @@ function draw() {
   const u = S.user;
   const pages = u.role === 'super_admin' ? PAGES.filter(p => p.id === 'admin') : PAGES.filter(p => p.id !== 'admin');
   const page = pages.find(p => p.id === here()) || pages[0];
+  document.body.classList.toggle('dashboard-page', page.id === 'dashboard');
   const brand = u.role === 'super_admin' ? 'Ikimina Pro' : S.group.name;
   document.title = brand;
   document.querySelector('#brand-name').textContent = brand;
   side.replaceChildren(
     el('p', { className: 'soft' }, rawText(`${u.name} (${t(u.role)})`)),
-    languageSwitch(),
     ...pages.map(p => el('button', { className: p.id === page.id ? 'on' : '', onclick: () => { location.hash = p.id; } },
       icon(p.icon), el('span', { className: 'nav-label' }, p.label(u)))),
-    el('button', { className: 'out', onclick: () => post('logout', {}) }, icon('logout'), el('span', { className: 'nav-label' }, t('Log out'))));
+  );
+  topActions.replaceChildren(
+    languageSwitch(),
+    el('button', { className: 'top-logout', iconName: 'logout', onclick: () => post('logout', {}) }, 'Log out'));
   app.replaceChildren(el('h2', {}, page.label(u)), ...page.render(S));
 }
 async function load() {

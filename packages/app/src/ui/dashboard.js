@@ -32,7 +32,7 @@ function pageDashboard(s) {
   }
   parts.push(el('h2', {}, 'Group'), el('div', { className: 'cards' }, ...cards));
   if (staff && late.length) {
-    parts.push(el('h2', {}, 'Late members'), ...late.map(m => el('div', { className: 'box' },
+    parts.push(el('h2', {}, icon('lateMember'), 'Late members'), ...late.map(m => el('div', { className: 'box' },
       rawText(m.name + ': ' + t('unpaid {amount}', { amount: rwf(m.dues.owed) }) + (m.dues.penalty > 0 ? ', ' + t('penalty {amount}', { amount: rwf(m.dues.penalty) }) : '')))));
   }
   if (g.monthly > 0) {
