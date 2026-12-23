@@ -348,6 +348,81 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       where g.member_id = $1 and guarantor.group_id = $2 and m.group_id = guarantor.group_id
         and g.status = 'asked' and l.status = 'pending'`, [u.memberId, u.groupId]))
       .map(a => ({ ...a, amount: Number(a.amount) }));
+    const memberScope = u.role === 'member' ? 'and m.id = $2' : '';
+    const dashboardArgs = u.role === 'member' ? [u.groupId, u.memberId] : [u.groupId];
+    const summary = await one(`select
+      coalesce(sum((select coalesce(sum(s.amount), 0) from savings s
+        where s.member_id = m.id and s.voided_at is null)), 0) contributions,
+      coalesce(sum((select coalesce(sum(s.amount), 0) from savings s
+        where s.member_id = m.id and s.voided_at is null)
+        - (select coalesce(sum(d.amount), 0) from deductions d where d.member_id = m.id)), 0) total_savings,
+      coalesce(sum((select coalesce(sum(l.amount), 0) from loans l
+        where l.member_id = m.id and l.status in ('approved', 'paid'))), 0) loans_issued,
+      coalesce(sum((select coalesce(sum(r.amount), 0) from repayments r join loans l on l.id = r.loan_id
+        where l.member_id = m.id and r.voided_at is null)), 0) repayments,
+      coalesce(sum((select coalesce(sum(r.interest), 0) from repayments r join loans l on l.id = r.loan_id
+        where l.member_id = m.id and r.voided_at is null)
+        + (select coalesce(sum(p.amount), 0) from penalty_payments p where p.member_id = m.id)), 0) income
+      from members m where m.group_id = $1 ${memberScope}`, dashboardArgs);
+    const [year, month] = today().slice(0, 7).split('-').map(Number);
+    const monthKeys = Array.from({ length: 12 }, (_, i) =>
+      new Date(Date.UTC(year, month - 12 + i, 1)).toISOString().slice(0, 7));
+    const fromDate = `${monthKeys[0]}-01`;
+    const scoped = u.role === 'member' ? 'and m.id = $3' : '';
+    const chartArgs = u.role === 'member' ? [u.groupId, fromDate, u.memberId] : [u.groupId, fromDate];
+    const monthlyActivity = await all(`select month_key, kind, sum(amount) amount from (
+      select to_char(s.paid_on, 'YYYY-MM') month_key, 'savings' kind, s.amount
+        from savings s join members m on m.id = s.member_id
+        where m.group_id = $1 and s.voided_at is null and s.paid_on >= $2 ${scoped}
+      union all
+      select to_char(d.taken_on, 'YYYY-MM'), 'deduction', d.amount
+        from deductions d join members m on m.id = d.member_id
+        where m.group_id = $1 and d.taken_on >= $2 ${scoped}
+      union all
+      select to_char(l.start_date, 'YYYY-MM'), 'loan', l.amount
+        from loans l join members m on m.id = l.member_id
+        where m.group_id = $1 and l.status in ('approved', 'paid') and l.start_date >= $2 ${scoped}
+      union all
+      select to_char(r.paid_on, 'YYYY-MM'), 'repayment', r.amount
+        from repayments r join loans l on l.id = r.loan_id join members m on m.id = l.member_id
+        where m.group_id = $1 and r.voided_at is null and r.paid_on >= $2 ${scoped}
+      union all
+      select to_char(r.paid_on, 'YYYY-MM'), 'interest', r.interest
+        from repayments r join loans l on l.id = r.loan_id join members m on m.id = l.member_id
+        where m.group_id = $1 and r.voided_at is null and r.paid_on >= $2 ${scoped}
+      union all
+      select to_char(p.paid_on, 'YYYY-MM'), 'penalty', p.amount
+        from penalty_payments p join members m on m.id = p.member_id
+        where m.group_id = $1 and p.paid_on >= $2 ${scoped}
+    ) activity group by month_key, kind`, chartArgs);
+    const monthlyOf = (kind: string) => monthlyActivity.filter(row => row.kind === kind);
+    const transactionScope = u.role === 'member' ? 'and m.id = $2' : '';
+    const transactions = await all(`select * from (
+      select s.paid_on::text activity_date, 'saving' type, m.name member, s.amount, s.id
+        from savings s join members m on m.id = s.member_id
+        where m.group_id = $1 and s.voided_at is null ${transactionScope}
+      union all
+      select r.paid_on::text, 'repayment', m.name, r.amount, r.id
+        from repayments r join loans l on l.id = r.loan_id join members m on m.id = l.member_id
+        where m.group_id = $1 and r.voided_at is null ${transactionScope}
+      union all
+      select l.start_date::text, 'loan', m.name, l.amount, l.id
+        from loans l join members m on m.id = l.member_id
+        where m.group_id = $1 and l.status in ('approved', 'paid') ${transactionScope}
+      union all
+      select p.paid_on::text, 'penalty', m.name, p.amount, p.id
+        from penalty_payments p join members m on m.id = p.member_id
+        where m.group_id = $1 ${transactionScope}
+    ) activity where activity_date is not null order by activity_date desc, id desc limit 100`,
+    u.role === 'member' ? [u.groupId, u.memberId] : [u.groupId]);
+    const chartByMonth = (positive: any[], negative: any[] = []) => {
+      const values = new Map<string, number>();
+      for (const row of positive) values.set(row.month_key, (values.get(row.month_key) || 0) + Number(row.amount));
+      for (const row of negative) values.set(row.month_key, (values.get(row.month_key) || 0) - Number(row.amount));
+      return monthKeys.map(key => ({ month: key, amount: values.get(key) || 0 }));
+    };
+    const interestTrend = chartByMonth(monthlyOf('interest'));
+    const penalties = new Map(monthlyOf('penalty').map(row => [row.month_key, Number(row.amount)]));
     return {
       user: u,
       me: { savings: await savingsOf(u.memberId, u.groupId), free: await freeOf(u.memberId, u.groupId) },
@@ -355,6 +430,32 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       asks,
       cycle: { start: g.s, month: info.month, maxMonths: info.maxMonths, nextStart: info.nextStart },
       group: { name: g.name, shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares },
+      dashboard: {
+        totals: {
+          savings: Number(summary.total_savings),
+          shares: toShares(Number(summary.total_savings), sv).shares,
+          outstandingLoans: loans.filter(l => l.status === 'approved').reduce((sum, l) => sum + Number(l.principalLeft || 0), 0),
+          contributions: Number(summary.contributions),
+          loansIssued: Number(summary.loans_issued),
+          repayments: Number(summary.repayments),
+          income: Number(summary.income),
+        },
+        savingsTrend: chartByMonth(monthlyOf('savings'), monthlyOf('deduction')),
+        loansIssuedVsRepaid: {
+          issued: chartByMonth(monthlyOf('loan')),
+          repaid: chartByMonth(monthlyOf('repayment')),
+        },
+        income: monthKeys.map((key, i) => ({
+          month: key,
+          amount: interestTrend[i].amount + (penalties.get(key) || 0),
+        })),
+        transactions: transactions.map(row => ({
+          date: row.activity_date,
+          type: row.type,
+          member: row.member,
+          amount: Number(row.amount),
+        })),
+      },
       members: members.map(m => {
         const mine = Number(m.savings);
         return { ...m, savings: mine, shares: m.dues ? m.dues.shares : 0, back: returnShare(pool, mine, total),

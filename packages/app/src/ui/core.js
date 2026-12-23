@@ -44,6 +44,7 @@ const ICON_PATHS = {
   savingsMonthly: 'M3 7h18v13H3zM3 7l2-4h14l2 4M7 12h4m-2-2v4m6-2h4',
   savingsVoid: 'M3 7h18v13H3zM3 7l2-4h14l2 4M9 12l6 6m0-6-6 6',
   savingsHistory: 'M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5m4-2v6l4 2',
+  bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4',
   pending: 'M12 8v4l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
   approved: 'm5 12 4 4L19 6',
   rejected: 'M18 6 6 18M6 6l12 12',

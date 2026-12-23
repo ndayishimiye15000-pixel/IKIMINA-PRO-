@@ -57,6 +57,9 @@ test('a group cannot read or modify another group financial records', async () =
   expect(JSON.stringify(aState.body)).not.toContain('Group B');
   expect(JSON.stringify(aState.body)).not.toContain('Borrower B');
   expect(aState.body.loans).toHaveLength(0);
+  expect(aState.body.dashboard.totals.savings).toBe(aState.body.group.totalSavings);
+  expect(aState.body.dashboard.totals.savings).not.toBe(bState.body.dashboard.totals.savings);
+  expect(JSON.stringify(aState.body.dashboard)).not.toContain('Borrower B');
 
   const bSavingId = borrower.entries[0].id;
   for (const [path, data] of [
@@ -81,7 +84,44 @@ test('a group cannot read or modify another group financial records', async () =
   expect(Number((await db.query('select shares from members where id = $1', [borrower.id])).rows[0].shares)).toBe(1);
   expect(Number((await db.query('select count(*) c from repayments where loan_id = 1')).rows[0].c)).toBe(1);
   expect(Number((await db.query('select count(*) c from charges where loan_id = 1')).rows[0].c)).toBe(1);
+  const updatedB = await call('state', undefined, b.cookie);
+  expect(updatedB.body.dashboard.totals.loansIssued).toBe(1000);
+  expect(updatedB.body.dashboard.totals.repayments).toBe(10);
+  expect(updatedB.body.dashboard.savingsTrend.find((month: any) => month.month === '2026-03').amount)
+    .toBe(updatedB.body.dashboard.totals.savings);
+  expect(updatedB.body.dashboard.loansIssuedVsRepaid.issued.find((month: any) => month.month === '2026-03').amount).toBe(1000);
+  expect(updatedB.body.dashboard.loansIssuedVsRepaid.repaid.find((month: any) => month.month === '2026-03').amount).toBe(10);
+  expect(aState.body.dashboard.totals.loansIssued).toBe(0);
+  expect(aState.body.dashboard.totals.repayments).toBe(0);
   server.close();
+});
+
+test('a member dashboard contains only that member’s transactions and totals', async () => {
+  const { server, call } = await fixture();
+  try {
+    const manager = await call('register', { group: 'Group A', name: 'Manager A', phone: '100', password: 'password1' });
+    await call('shares', { value: 1000, startShares: 1 }, manager.cookie);
+    await call('members', { name: 'Treasurer', phone: '101', password: 'password1', shares: 1, role: 'treasurer' }, manager.cookie);
+    await call('members', { name: 'Member A', phone: '102', password: 'password1', shares: 1, role: 'member' }, manager.cookie);
+    await call('members', { name: 'Member B', phone: '103', password: 'password1', shares: 1, role: 'member' }, manager.cookie);
+
+    const state = await call('state', undefined, manager.cookie);
+    const memberA = state.body.members.find((member: any) => member.name === 'Member A');
+    const memberB = state.body.members.find((member: any) => member.name === 'Member B');
+    const treasurer = (await call('login', { phone: '101', password: 'password1' })).cookie;
+    const memberSession = (await call('login', { phone: '102', password: 'password1' })).cookie;
+    await call('savings', { memberId: memberA.id, amount: 1000 }, treasurer);
+    await call('savings', { memberId: memberB.id, amount: 3000 }, treasurer);
+
+    const ownState = await call('state', undefined, memberSession);
+    expect(ownState.body.dashboard.transactions.length).toBe(2);
+    expect(ownState.body.dashboard.transactions.every((transaction: any) => transaction.member === 'Member A')).toBe(true);
+    expect(ownState.body.dashboard.totals.savings).toBe(2000);
+    expect(ownState.body.dashboard.totals.contributions).toBe(2000);
+    expect(JSON.stringify(ownState.body.dashboard)).not.toContain('Member B');
+  } finally {
+    server.close();
+  }
 });
 
 test('super-admin manages subscriptions and password resets; unavailable groups are blocked', async () => {
