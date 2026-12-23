@@ -1,47 +1,36 @@
 <!doctype html>
 <html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ikimina Pro</title>
+<title>IKIMINA PRO</title>
 <style>
-:root { --bg:#F7F8F8; --card:#FFFFFF; --ink:#4A4A4A; --soft:#6A6A6A; --line:#B5B5B5; --main:#007AC2; --on:#FFFFFF; color-scheme:light }
-@media (prefers-color-scheme: dark) { :root { --bg:#333333; --card:#242424; --ink:#D1D1D1; --soft:#9E9E9E; --line:#4A4A4A; --main:#2493F2; --on:#242424; color-scheme:dark } }
-[hidden] { display:none !important }
-body { margin:0 auto; max-width:62rem; padding:1rem; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif }
-#top { display:flex; align-items:center; gap:.6rem }
-h1 { color:var(--main); margin:.2rem 0 1rem } h2 { font-size:1.1rem; margin:1.6rem 0 .5rem }
-#menu { display:none; margin:0 0 .8rem }
-#shell { display:grid; grid-template-columns:13rem minmax(0, 1fr); gap:1rem }
-#side { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.5rem; align-self:start }
-#side button { display:block; width:100%; text-align:left; background:transparent; color:var(--ink); margin:.1rem 0 }
-#side button.on { background:var(--main); color:var(--on) } #side button.out { color:var(--soft) }
-#app { max-width:36rem }
-.cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(9.5rem, 1fr)); gap:.5rem }
-.box { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:.8rem; margin:.5rem 0 }
-.cards .box { margin:0 }
-.sum { font-size:1.6rem; font-weight:700 } .soft { color:var(--soft) }
-input, select, button { font:inherit; box-sizing:border-box; padding:.6rem; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--ink) }
-input, select { width:100%; margin:.25rem 0 }
-button { background:var(--main); color:var(--on); border:0; margin:.25rem .4rem .25rem 0 }
-label { display:block } #msg { color:var(--main); font-weight:700; min-height:1.5rem }
-@media (max-width: 800px) {
-  #menu { display:inline-block } #shell { display:block }
-  #side { display:none; margin-bottom:.8rem } #side.open { display:block }
-}
-:root{--hov:#77BDE7}@media (prefers-color-scheme:dark){:root{--hov:#2082D8}}.cards .box{position:relative;overflow:hidden;padding:1rem 1rem 1rem 1.2rem;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.18);transition:border-color .15s,box-shadow .15s}.cards .box::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--main)}.cards .box:hover{border-color:var(--hov);box-shadow:0 3px 8px rgba(0,0,0,.22)}.cards .box .soft:first-child{font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;font-weight:600}.cards .sum{font-size:1.5rem;color:var(--main);font-variant-numeric:tabular-nums;margin:.15rem 0}
-#app>.box{position:relative;overflow:hidden;padding:1rem 1rem 1rem 1.2rem;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.18);transition:border-color .15s,box-shadow .15s}#app>.box::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--main)}#app>.box:hover{border-color:var(--hov);box-shadow:0 3px 8px rgba(0,0,0,.22)}#app>.box:has(>.sum)>div:first-child{font-weight:700;font-size:1.05rem;padding-bottom:.5rem;margin-bottom:.5rem;border-bottom:1px solid var(--line)}#app>.box>.sum{color:var(--main);font-variant-numeric:tabular-nums;margin:.1rem 0 .4rem}#app>.box .soft{font-size:.9rem}
-#app>.box>.mhead{display:flex;align-items:center;gap:.7rem}.avatar{flex:none;width:2.4rem;height:2.4rem;border-radius:50%;background:var(--main);color:var(--on);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:1.1rem}
-:root{--good:#1A6324}@media (prefers-color-scheme:dark){:root{--good:#35AB46}}#app>.box:has(>.mhead)>div:nth-child(3),#app>.box:has(>.mhead)>div:nth-child(5){background:var(--bg);border-left:3px solid var(--main);border-radius:3px;padding:.4rem .7rem;margin:.35rem 0;font-weight:600;color:var(--main)}#app>.box:has(>.mhead)>div:nth-child(5){border-left-color:var(--good);color:var(--good)}
-#side button.out{color:#DE2900;font-weight:600;border-top:1px solid var(--line);border-radius:0 0 6px 6px;margin-top:.4rem}#side button.out:hover{background:#DE2900;color:#FFFFFF}
-#app>.box{position:relative;overflow:hidden;padding:1rem 1rem 1rem 1.2rem;border-radius:4px;box-shadow:0 1px 3px rgba(0,0,0,.18);transition:border-color .15s,box-shadow .15s}#app>.box::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--main)}#app>.box:hover{border-color:var(--hov);box-shadow:0 3px 8px rgba(0,0,0,.22)}#app>.box:has(>.sum)>div:first-child{font-weight:700;font-size:1.05rem;padding-bottom:.5rem;margin-bottom:.5rem;border-bottom:1px solid var(--line)}#app>.box>.sum{color:var(--main);font-variant-numeric:tabular-nums;margin:.1rem 0 .4rem}#app>.box .soft{font-size:.9rem}
-#msg.err{color:#DE2900}
-#menu{display:none!important}#shell{display:block}#side{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem;position:sticky;top:0;z-index:5;margin-bottom:1rem;padding:.5rem}#side p{flex:0 0 100%;margin:0 0 .2rem;font-size:.85rem}
-#side button{display:inline-block;width:auto;margin:0}#side button.out{margin:0 0 0 auto;border-top:0;border-radius:6px}
+:root{color-scheme:light;--navy:#06296b;--blue:#0b55e0;--bg:#f4f8fe;--ink:#0b1a3a;--card:#fff;--green:#0a9a4c;--red:#e02b2b;--gold:#f5b51b;--line:#dfe7f3;--soft:#687791}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Roboto,system-ui,-apple-system,"Segoe UI",sans-serif}[hidden]{display:none!important}
+button,input,select{font:inherit}button{cursor:pointer}
+#top{position:fixed;z-index:3;left:220px;right:0;top:0;height:72px;display:flex;align-items:center;gap:10px;padding:0 16px;background:var(--bg)}#top h1{font-size:26px;margin:0}#topWelcome{margin-right:140px;margin-left:auto;color:var(--soft)}
+#shell{display:block}#side{position:fixed;inset:0 auto 0 0;width:220px;background:var(--navy);color:#fff;padding:18px 10px;overflow-y:auto;z-index:5}
+.brand{text-align:center;margin-bottom:20px}.brand-mark{display:block;font-size:38px}.brand b{display:block;font-size:21px}.brand small{display:block;font-size:11px;margin-top:2px}
+#side button{display:flex;width:100%;align-items:center;gap:12px;border:0;background:transparent;color:#fff;text-align:left;padding:11px 12px;border-radius:9px;margin:4px 0}#side button.on{background:var(--blue);font-weight:700}#side button.out{margin-top:24px;border-top:1px solid #ffffff26}
+.motto{margin-top:30px;text-align:center;font-style:italic;border-bottom:5px solid var(--gold);padding:14px;border-radius:0 0 50% 50%}
+#app{margin-left:220px;padding:88px 16px 16px}
+#menu{display:none;border:0;background:var(--navy);color:#fff;border-radius:8px;padding:8px 12px}.lang{position:fixed;z-index:6;right:16px;top:20px;background:#fff;border-radius:30px;padding:3px;border:1px solid #d5dff0}.lang button{border:0;background:none;border-radius:30px;padding:6px 14px;font-weight:700;color:var(--ink)}.lang button.on{background:var(--blue);color:#fff}
+#msg{position:fixed;z-index:10;right:16px;bottom:16px;margin:0;color:var(--green);font-weight:700}#msg.err{color:var(--red)}
+.dashboard-head{display:flex;align-items:center;gap:10px;margin:-72px 0 86px}.dashboard-head .grow{margin-right:auto}.dashboard-head h1{margin:0;font-size:26px}.dashboard-head span{color:var(--soft)}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.cards .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0;margin:0}.cards .box i{font-style:normal;font-size:28px}.cards .box p,.cards .box>div:first-child{font-weight:600;margin:4px 0}.cards .sum{font-size:22px;overflow-wrap:anywhere}
+.charts{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}.panel{background:var(--card);border-radius:12px;overflow:hidden;box-shadow:0 1px 5px #0b1a3a1a;min-width:0}.panel h2{background:var(--navy);color:#fff;font-size:14px;padding:12px;margin:0}.chart{padding:10px}.chart svg{width:100%;display:block}.legend{display:flex;gap:14px;justify-content:center;font-size:12px;min-height:18px}.legend span:before{content:"● ";color:var(--k)}.empty{height:150px;display:grid;place-items:center;text-align:center;color:var(--soft);padding:10px}
+.bottom{display:grid;grid-template-columns:3fr 1.4fr;gap:12px;margin-top:12px;align-items:start}.scroll{overflow-x:auto}.bottom table{width:100%;border-collapse:collapse;white-space:nowrap}.bottom td,.bottom th{padding:10px;text-align:left;border-bottom:1px solid #e5ecf7}.bottom td:last-child,.bottom th:last-child{text-align:right}.greet{background:#dcf7e6;border-radius:12px;padding:18px}.greet h3{margin-bottom:8px}.greet-emoji{font-size:44px;text-align:right}
+.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:.8rem 0}.sum{font-size:1.5rem;font-weight:700}.soft{color:var(--soft)}.mhead{display:flex;align-items:center;gap:.7rem}.avatar{flex:none;width:2.4rem;height:2.4rem;border-radius:50%;background:var(--blue);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+input,select{width:100%;box-sizing:border-box;padding:.65rem;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);margin:.25rem 0}button{border:0;border-radius:8px;padding:.65rem .8rem;background:var(--blue);color:#fff;margin:.25rem .4rem .25rem 0}label{display:block}
+@media(max-width:1000px){.cards{grid-template-columns:repeat(2,1fr)}.charts,.bottom{grid-template-columns:1fr}}
+@media(max-width:700px){#side{transform:translateX(-100%);transition:transform .2s}#side.open{transform:none}#top{left:0}#top h1{font-size:21px}#topWelcome{display:none}#app{margin:0;padding:88px 12px 12px}#menu{display:block}.lang{right:12px}.dashboard-head{margin:-72px 0 86px}.cards{grid-template-columns:repeat(2,1fr)}.cards .sum{font-size:18px}}
 </style>
-<div id="top"><h1>Ikimina Pro</h1></div>
-<button id="menu" aria-label="Menu" hidden>&#9776; Menu</button>
+</head>
+<body>
+<div class="lang" id="lang" hidden><button data-l="en">EN</button><button data-l="rw">RW</button></div>
+<div id="top" hidden><button id="menu" aria-label="Menu">☰</button><h1>IKIMINA PRO</h1><span id="topWelcome"></span></div>
 <p id="msg" role="status"></p>
-<div id="shell"><nav id="side" hidden></nav><main id="app"></main></div>
+<div id="shell"><aside id="side" hidden></aside><main id="app"></main></div>
 <script src="/ui/core.js"></script>
 <script src="/ui/helpers.js"></script>
 <script src="/ui/dashboard.js"></script>
@@ -49,4 +38,5 @@ label { display:block } #msg { color:var(--main); font-weight:700; min-height:1.
 <script src="/ui/loans.js"></script>
 <script src="/ui/settings.js"></script>
 <script src="/ui/main.js"></script>
+</body>
 </html>

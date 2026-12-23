@@ -285,6 +285,73 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       join loans l on l.id = g.loan_id join members m on m.id = l.member_id
       where g.member_id = $1 and g.status = 'asked' and l.status = 'pending'`, [u.memberId]))
       .map(a => ({ ...a, amount: Number(a.amount) }));
+    // Dashboard totals and trends are assembled from posted records only.
+    const monthKeys: string[] = [];
+    const monthNames: string[] = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(today() + 'T12:00:00Z');
+      d.setUTCDate(1);
+      d.setUTCMonth(d.getUTCMonth() - i);
+      const key = d.toISOString().slice(0, 7);
+      monthKeys.push(key);
+      monthNames.push(d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' }));
+    }
+    const dashboardArgs = u.role === 'member' ? [u.groupId, u.memberId] : [u.groupId];
+    const savingsRows = await all(`select s.amount, s.paid_on::text date from savings s
+      join members m on m.id = s.member_id where m.group_id = $1
+      and s.voided_at is null ${u.role === 'member' ? 'and s.member_id = $2' : ''} order by s.paid_on`, dashboardArgs);
+    const repaymentRows = await all(`select r.amount, r.paid_on::text date from repayments r
+      join loans l on l.id = r.loan_id join members m on m.id = l.member_id
+      where m.group_id = $1 and r.voided_at is null ${u.role === 'member' ? 'and l.member_id = $2' : ''} order by r.paid_on`, dashboardArgs);
+    const loanRows = await all(`select l.amount, l.start_date::text date from loans l
+      join members m on m.id = l.member_id where m.group_id = $1
+      and l.status in ('approved','paid') ${u.role === 'member' ? 'and l.member_id = $2' : ''}
+      and l.start_date is not null order by l.start_date`, dashboardArgs);
+    const chargeRows = await all(`select c.amount, l.start_date::text date from charges c
+      join loans l on l.id = c.loan_id join members m on m.id = l.member_id
+      where m.group_id = $1 and c.approved ${u.role === 'member' ? 'and l.member_id = $2' : ''}`, dashboardArgs);
+    const savingsTrend = monthKeys.map(key => savingsRows
+      .filter(r => r.date.slice(0, 7) <= key)
+      .reduce((sum, r) => sum + Number(r.amount), 0));
+    const loansIssued = monthKeys.map(key => loanRows
+      .filter(r => r.date.slice(0, 7) === key)
+      .reduce((sum, r) => sum + Number(r.amount), 0));
+    const loansRepaid = monthKeys.map(key => repaymentRows
+      .filter(r => r.date.slice(0, 7) === key)
+      .reduce((sum, r) => sum + Number(r.amount), 0));
+    const income = monthKeys.map(key => repaymentRows
+      .filter(r => r.date.slice(0, 7) === key)
+      .reduce((sum, r) => sum + Number(r.amount), 0));
+    const expenses = monthKeys.map(key => chargeRows
+      .filter(r => r.date && r.date.slice(0, 7) === key)
+      .reduce((sum, r) => sum + Number(r.amount), 0));
+    const totalIssued = loanRows.reduce((sum, r) => sum + Number(r.amount), 0);
+    const totalRepaid = repaymentRows.reduce((sum, r) => sum + Number(r.amount), 0);
+    const totalContributions = savingsRows.reduce((sum, r) => sum + Number(r.amount), 0);
+    const totalExpenses = chargeRows.reduce((sum, r) => sum + Number(r.amount), 0);
+    const openLoans = loans.filter(l => l.status === 'approved');
+    const outstanding = openLoans.reduce((sum, l) => sum + Number(l.principalLeft || 0), 0);
+    const transactionScope = u.role === 'member'
+      ? ' and s.member_id = $2'
+      : '';
+    const savingTransactions = await all(`select s.paid_on::text date, 'save' activity, m.name, s.amount
+      from savings s join members m on m.id = s.member_id
+      where m.group_id = $1 and s.voided_at is null${transactionScope}
+      order by s.paid_on desc, s.id desc limit 10`, dashboardArgs);
+    const repayScope = u.role === 'member' ? ' and l.member_id = $2' : '';
+    const repaymentTransactions = await all(`select r.paid_on::text date, 'repay' activity, m.name, r.amount
+      from repayments r join loans l on l.id = r.loan_id join members m on m.id = l.member_id
+      where m.group_id = $1 and r.voided_at is null${repayScope}
+      order by r.paid_on desc, r.id desc limit 10`, dashboardArgs);
+    const loanScope = u.role === 'member' ? ' and l.member_id = $2' : '';
+    const loanTransactions = await all(`select l.start_date::text date, 'loan' activity, m.name, l.amount
+      from loans l join members m on m.id = l.member_id
+      where m.group_id = $1 and l.status in ('approved','paid') and l.start_date is not null${loanScope}
+      order by l.start_date desc, l.id desc limit 10`, dashboardArgs);
+    const recentTransactions = [...savingTransactions, ...repaymentTransactions, ...loanTransactions]
+      .map(r => ({ date: r.date, activity: r.activity, name: r.name, amount: Number(r.amount) }))
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 8);
     return {
       user: u,
       me: { savings: await savingsOf(u.memberId), free: await freeOf(u.memberId) },
@@ -299,6 +366,23 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
           record: mayRecord(u, { id: m.id, role: m.role }) };
       }),
       loans,
+      dashboard: {
+        months: monthNames,
+        cards: [
+          total,
+          toShares(total, sv).shares,
+          u.role === 'member' ? await freeOf(u.memberId) : total,
+          outstanding,
+          totalContributions,
+          totalIssued,
+          totalRepaid,
+          totalExpenses,
+        ],
+        savings: savingsTrend,
+        loans: monthKeys.map((key, i) => [loansIssued[i], loansRepaid[i]]),
+        money: monthKeys.map((key, i) => [income[i], expenses[i]]),
+        transactions: recentTransactions,
+      },
     };
   }
 
