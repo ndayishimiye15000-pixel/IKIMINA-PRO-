@@ -3,11 +3,11 @@ let S = null;
 let registering = false;
 const side = document.querySelector('#side'), menu = document.querySelector('#menu');
 const PAGES = [
-  { id: 'dashboard', label: () => 'Dashboard', render: pageDashboard },
-  { id: 'members', label: u => (u.role === 'member' ? 'My savings' : 'Members'), render: pageMembers },
-  { id: 'loans', label: () => 'Loans', render: pageLoans },
-  { id: 'settings', label: () => 'Settings', render: pageSettings },
-  { id: 'admin', label: () => 'Groups', render: pageAdmin },
+  { id: 'dashboard', label: () => t('Dashboard'), icon: 'dashboard', render: pageDashboard },
+  { id: 'members', label: u => t(u.role === 'member' ? 'My savings' : 'Members'), icon: 'members', render: pageMembers },
+  { id: 'loans', label: () => t('Loans'), icon: 'loans', render: pageLoans },
+  { id: 'settings', label: () => t('Settings'), icon: 'settings', render: pageSettings },
+  { id: 'admin', label: () => t('Groups'), icon: 'groups', render: pageAdmin },
 ];
 const here = () => (location.hash || '#dashboard').slice(1);
 menu.onclick = () => side.classList.toggle('open');
@@ -27,19 +27,19 @@ function signinIcon(kind) {
 
 function loginForm() {
   const phone = el('input', {
-    name: 'phone', type: 'tel', required: true, autocomplete: 'tel', placeholder: 'Enter your phone number',
+    name: 'phone', type: 'tel', inputMode: 'tel', required: true, autocomplete: 'tel', placeholder: t('Enter your phone number'),
   });
   const password = el('input', {
-    name: 'password', type: 'password', required: true, autocomplete: 'current-password', placeholder: 'Enter your password',
+    name: 'password', type: 'password', required: true, autocomplete: 'current-password', placeholder: t('Enter your password'),
   });
   const toggle = el('button', { type: 'button', className: 'password-toggle' }, 'Show');
-  toggle.setAttribute('aria-label', 'Show password');
+  toggle.setAttribute('aria-label', t('Show password'));
   toggle.setAttribute('aria-pressed', 'false');
   toggle.onclick = () => {
     const reveal = password.type === 'password';
     password.type = reveal ? 'text' : 'password';
-    toggle.textContent = reveal ? 'Hide' : 'Show';
-    toggle.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+    toggle.textContent = t(reveal ? 'Hide' : 'Show');
+    toggle.setAttribute('aria-label', t(reveal ? 'Hide password' : 'Show password'));
     toggle.setAttribute('aria-pressed', String(reveal));
   };
   const formEl = el('form', { className: 'signin-form' },
@@ -61,15 +61,15 @@ function loginForm() {
     msg.textContent = '';
     msg.className = '';
     submit.disabled = true;
-    submit.replaceChildren(el('span', { className: 'signin-spinner' }), 'Signing in…');
+    submit.replaceChildren(el('span', { className: 'signin-spinner' }), rawText(t('Signing in…')));
     try {
       await post('login', Object.fromEntries(new FormData(formEl)));
     } catch {
-      msg.textContent = 'Unable to sign in right now. Check your connection and try again.';
+      msg.textContent = t('Unable to sign in right now. Check your connection and try again.');
       msg.className = 'err';
     } finally {
       submit.disabled = false;
-      submit.textContent = 'Log in';
+      submit.replaceChildren(icon('arrow'), rawText(t('Log in')));
     }
   };
   return formEl;
@@ -96,15 +96,15 @@ function draw() {
       el('p', { className: 'signin-eyebrow' }, registering ? 'New group' : 'Welcome back'),
       el('h2', { className: 'signin-title' }, 'Ikimina Pro'),
       el('p', { className: 'signin-tagline' }, registering ? 'Create your group account' : 'Savings group management'));
-    card.setAttribute('aria-label', 'Sign in');
+    card.setAttribute('aria-label', t('Sign in'));
     card.append(msg);
     if (registering) {
-      card.append(el('p', { className: 'signin-intro' }, 'Register your group to get started.'),
+      card.append(languageSwitch(), el('p', { className: 'signin-intro' }, 'Register your group to get started.'),
         form('register', [['group', 'Group name'], ['name', 'Manager name'], ['phone', 'Phone number', 'tel'],
           ['password', 'Password (8+)', 'password']], 'Register group'),
         el('button', { type: 'button', onclick: () => { registering = false; draw(); } }, 'Back to sign in'));
     } else {
-      card.append(el('p', { className: 'signin-intro' }, 'Sign in to securely access your group account.'),
+      card.append(languageSwitch(), el('p', { className: 'signin-intro' }, 'Sign in to securely access your group account.'),
         loginForm(),
         el('button', { type: 'button', onclick: () => { registering = true; draw(); } }, 'Register a group'),
         el('p', { className: 'signin-footnote' }, 'A trusted space for your community savings.'));
@@ -120,17 +120,20 @@ function draw() {
   document.title = brand;
   document.querySelector('#brand-name').textContent = brand;
   side.replaceChildren(
-    el('p', { className: 'soft' }, `${u.name} (${u.role})`),
-    ...pages.map(p => el('button', { className: p.id === page.id ? 'on' : '', onclick: () => { location.hash = p.id; } }, p.label(u))),
-    el('button', { className: 'out', onclick: () => post('logout', {}) }, 'Log out'));
+    el('p', { className: 'soft' }, rawText(`${u.name} (${t(u.role)})`)),
+    languageSwitch(),
+    ...pages.map(p => el('button', { className: p.id === page.id ? 'on' : '', onclick: () => { location.hash = p.id; } },
+      icon(p.icon), el('span', { className: 'nav-label' }, p.label(u)))),
+    el('button', { className: 'out', onclick: () => post('logout', {}) }, icon('logout'), el('span', { className: 'nav-label' }, t('Log out'))));
   app.replaceChildren(el('h2', {}, page.label(u)), ...page.render(S));
 }
 async function load() {
+  if (S?.user) app.replaceChildren(...Array.from({ length: 3 }, () => el('div', { className: 'skeleton', ariaHidden: 'true' })));
   const response = await fetch('/api/state');
   const state = await response.json();
   if (!response.ok) {
     S = { needsSetup: false, user: null };
-    msg.textContent = state.error || 'Unable to load your group. Please sign in again.';
+    msg.textContent = t(state.error || 'Unable to load your group. Please sign in again.');
     msg.className = 'err';
     return draw();
   }

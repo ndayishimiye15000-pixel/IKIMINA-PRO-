@@ -9,7 +9,7 @@ function pageSettings(s) {
       event.preventDefault();
       const trimmed = name.value.trim();
       if (trimmed.length < 2 || trimmed.length > 60) {
-        msg.textContent = 'Group name must be 2 to 60 characters';
+        msg.textContent = t('Group name must be 2 to 60 characters');
         msg.className = 'err';
         name.focus();
         return;
@@ -24,7 +24,7 @@ function pageSettings(s) {
     parts.push(nameForm);
   } else {
     parts.push(el('input', { value: s.group.name, readOnly: true, ariaLabel: 'Group name' }),
-      el('p', { className: 'soft' }, 'Only the group manager can change the group name.'));
+      el('p', { className: 'soft' }, t('Only the group manager can change the group name.')));
   }
   if (s.user.role === 'manager') {
     const cf = form('cycle', [['start', 'Cycle start date', 'date']], 'Save start date');
@@ -46,12 +46,12 @@ function pageSettings(s) {
 
 function pageAdmin(s) {
   const groups = s.groups.map(g => {
-    const nameInput = el('input', { value: g.name, required: true, minLength: 2, maxLength: 60, ariaLabel: `Group name for ${g.name}` });
-    const nameHeading = el('b', {}, g.name);
+    const nameInput = el('input', { value: g.name, required: true, minLength: 2, maxLength: 60, ariaLabel: t('Group name for {name}', { name: g.name }) });
+    const nameHeading = el('b', {}, rawText(g.name));
     const saveName = el('button', { onclick: async () => {
       const trimmed = nameInput.value.trim();
       if (trimmed.length < 2 || trimmed.length > 60) {
-        msg.textContent = 'Group name must be 2 to 60 characters';
+        msg.textContent = t('Group name must be 2 to 60 characters');
         msg.className = 'err';
         nameInput.focus();
         return;
@@ -61,18 +61,18 @@ function pageAdmin(s) {
       g.name = out.name;
       nameInput.value = out.name;
       nameHeading.textContent = out.name;
-      nameInput.setAttribute('aria-label', `Group name for ${out.name}`);
+      nameInput.setAttribute('aria-label', t('Group name for {name}', { name: out.name }));
     } }, 'Save name');
-    const status = el('select', { ariaLabel: `Status for ${g.name}` },
+    const status = el('select', { ariaLabel: t('Status for {name}', { name: g.name }) },
       el('option', { value: 'active', selected: g.status === 'active' }, 'Active'),
       el('option', { value: 'suspended', selected: g.status === 'suspended' }, 'Suspended'));
-    const expires = el('input', { type: 'date', ariaLabel: `Subscription expiry for ${g.name}` });
+    const expires = el('input', { type: 'date', ariaLabel: t('Subscription expiry for {name}', { name: g.name }) });
     expires.value = g.subscriptionExpiresAt || '';
     return el('div', { className: 'box' },
       nameHeading,
       el('label', {}, 'Group name', nameInput),
       saveName,
-      el('div', { className: 'soft' }, g.managerName ? `${g.managerName} · ${g.managerPhone}` : (g.managerPhone || 'No manager account')),
+      el('div', { className: 'soft' }, g.managerName ? rawText(`${g.managerName} · ${g.managerPhone}`) : rawText(g.managerPhone || t('No manager account'))),
       el('label', {}, 'Group status', status),
       el('label', {}, 'Subscription expiry (blank means no expiry)', expires),
       el('button', { onclick: () => post('admin-group', {
