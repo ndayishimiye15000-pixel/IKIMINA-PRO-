@@ -3,6 +3,12 @@ let S = null;
 let registering = false;
 const side = document.querySelector('#side'), menu = document.querySelector('#menu');
 const topActions = document.querySelector('#top-actions');
+const savedView = localStorage.getItem('ikimina-view');
+if (savedView === 'phone' || savedView === 'desktop') document.body.classList.add(`${savedView}-view`);
+const savedTheme = localStorage.getItem('ikimina-theme');
+document.documentElement.dataset.theme = savedTheme === 'light' || savedTheme === 'dark'
+  ? savedTheme
+  : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 const PAGES = [
   { id: 'dashboard', label: () => t('Dashboard'), icon: 'dashboard', render: pageDashboard },
   { id: 'members', label: u => t(u.role === 'member' ? 'My savings' : 'Members'), icon: 'members', render: pageMembers },
@@ -11,8 +17,41 @@ const PAGES = [
   { id: 'admin', label: () => t('Groups'), icon: 'groups', render: pageAdmin },
 ];
 const here = () => (location.hash || '#dashboard').slice(1);
-menu.onclick = () => side.classList.toggle('open');
+menu.hidden = true;
 window.onhashchange = () => { if (S && S.user) draw(); };
+
+function profileMenu(user) {
+  const desktopView = document.body.classList.contains('desktop-view');
+  const phoneView = document.body.classList.contains('phone-view')
+    || (!desktopView && matchMedia('(max-width: 640px)').matches);
+  const darkMode = document.documentElement.dataset.theme === 'dark';
+  return el('details', { className: 'profile-menu' },
+    el('summary', { ariaLabel: t('Profile menu') },
+      el('span', { className: 'profile-avatar' }, user.name.trim().charAt(0).toUpperCase()),
+      el('span', { className: 'profile-summary-text' }, el('strong', {}, rawText(user.name)), el('small', {}, t(user.role)))),
+    el('div', { className: 'profile-panel' },
+      el('p', { className: 'profile-name' }, rawText(user.name)),
+      el('p', { className: 'soft' }, t(user.role)),
+      el('button', {
+        className: 'profile-action',
+        onclick: () => {
+          const view = phoneView ? 'desktop' : 'phone';
+          localStorage.setItem('ikimina-view', view);
+          document.body.classList.toggle('phone-view', view === 'phone');
+          document.body.classList.toggle('desktop-view', view === 'desktop');
+          draw();
+        },
+      }, t(phoneView ? 'Switch to desktop view' : 'Switch to phone view')),
+      el('button', {
+        className: 'profile-action',
+        onclick: () => {
+          document.documentElement.dataset.theme = darkMode ? 'light' : 'dark';
+          localStorage.setItem('ikimina-theme', darkMode ? 'light' : 'dark');
+          draw();
+        },
+      }, t(darkMode ? 'Switch to light mode' : 'Switch to dark mode')),
+      el('button', { className: 'profile-action profile-logout', iconName: 'logout', onclick: () => post('logout', {}) }, t('Log out'))));
+}
 
 function signinIcon(kind) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -113,7 +152,7 @@ function draw() {
     return app.replaceChildren(card);
   }
   document.querySelector('#shell').before(msg);
-  side.hidden = menu.hidden = false;
+  side.hidden = false;
   const u = S.user;
   const pages = u.role === 'super_admin' ? PAGES.filter(p => p.id === 'admin') : PAGES.filter(p => p.id !== 'admin');
   const page = pages.find(p => p.id === here()) || pages[0];
@@ -122,17 +161,25 @@ function draw() {
   document.title = brand;
   document.querySelector('#brand-name').textContent = brand;
   side.replaceChildren(
-    el('p', { className: 'soft' }, rawText(`${u.name} (${t(u.role)})`)),
+    el('div', { className: 'sidebar-brand' }, icon('dashboard'), el('span', {}, rawText(brand))),
     ...pages.map(p => el('button', { className: p.id === page.id ? 'on' : '', onclick: () => { location.hash = p.id; } },
       icon(p.icon), el('span', { className: 'nav-label' }, p.label(u)))),
   );
-  topActions.replaceChildren(
+  topActions.replaceChildren(...[
+    dashboardAlerts(S),
     languageSwitch(),
-    el('button', { className: 'top-logout', iconName: 'logout', onclick: () => post('logout', {}) }, 'Log out'));
-  app.replaceChildren(el('h2', {}, page.label(u)), ...page.render(S));
+    profileMenu(u),
+  ].filter(Boolean));
+  app.replaceChildren(
+    el('header', { className: 'page-heading' },
+      el('div', {}, el('h1', {}, page.label(u)),
+        page.id === 'dashboard' && el('p', { className: 'soft' }, t('Welcome, {name}', { name: u.name })))),
+    ...page.render(S));
 }
 async function load() {
-  if (S?.user) app.replaceChildren(...Array.from({ length: 3 }, () => el('div', { className: 'skeleton', ariaHidden: 'true' })));
+  if (S?.user || (!S && here() === 'dashboard')) app.replaceChildren(
+    ...Array.from({ length: 3 }, () => el('div', { className: 'skeleton', ariaHidden: 'true' })),
+    ...(here() === 'dashboard' ? Array.from({ length: 3 }, () => el('div', { className: 'box chart-skeleton', ariaHidden: 'true' })) : []));
   const response = await fetch('/api/state');
   const state = await response.json();
   if (!response.ok) {
