@@ -21,6 +21,9 @@ test('guarantors, monthly interest, compounding, and charging guarantors', async
   await call('setup', { code: 'code', group: 'A', rate: 2, value: 1000, startShares: 1, start: '2026-03-01', name: 'Manager', phone: '1', password });
   const login = async (phone: string) => (await call('login', { phone, password })).cookie;
   const boss = await login('1');
+  now = '2026-03-31';
+  expect((await call('state', undefined, boss)).body.dashboard.months).toEqual(['Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar']);
+  now = '2026-03-10';
   await call('members', { name: 'Treasurer', phone: '2', shares: 1, password, role: 'treasurer' }, boss);
   await call('members', { name: 'Borrower', phone: '3', shares: 1, password, role: 'member' }, boss);
   await call('members', { name: 'Guarantor One', phone: '4', shares: 1, password, role: 'member' }, boss);
