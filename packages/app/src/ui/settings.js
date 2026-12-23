@@ -1,10 +1,10 @@
 // Settings page: share value and cycle start (manager), and password (everyone).
 function pageSettings(s) {
   const parts = [];
-  parts.push(el('h2', {}, 'Group name'));
+  parts.push(el('h2', {}, icon('groupName'), 'Group name'));
   if (s.user.role === 'manager') {
     const name = el('input', { name: 'name', value: s.group.name, required: true, minLength: 2, maxLength: 60, ariaLabel: 'Group name' });
-    const saveName = el('button', { type: 'submit' }, 'Save');
+    const saveName = el('button', { type: 'submit', iconName: 'save' }, 'Save');
     const nameForm = el('form', { onsubmit: async event => {
       event.preventDefault();
       const trimmed = name.value.trim();
@@ -20,7 +20,7 @@ function pageSettings(s) {
       document.title = out.name;
       document.querySelector('#brand-name').textContent = out.name;
       name.value = out.name;
-    } }, el('label', {}, 'Group name', name), saveName);
+    } }, el('label', {}, icon('groupName'), 'Group name', name), saveName);
     parts.push(nameForm);
   } else {
     parts.push(el('input', { value: s.group.name, readOnly: true, ariaLabel: 'Group name' }),
@@ -31,13 +31,13 @@ function pageSettings(s) {
     cf.elements.start.value = s.cycle.start;
     const sf = form('shares', [['value', 'Value of one share (RWF)', 'number']], 'Save share');
     sf.elements.value.value = s.group.shareValue || '';
-    parts.push(el('h2', {}, 'Share'), sf, el('h2', {}, 'Cycle start'),
+    parts.push(el('h2', {}, icon('shareValue'), 'Share'), sf, el('h2', {}, icon('cycleStart'), 'Cycle start'),
       el('p', { className: 'soft' }, 'The first month of the 12-month cycle.'), cf);
   }
-  parts.push(el('h2', {}, 'Change password'),
+  parts.push(el('h2', {}, icon('password'), 'Change password'),
     form('password', [['old', 'Old password', 'password'], ['password', 'New password (8+)', 'password']], 'Change password'));
   if (s.user.role === 'manager') {
-    parts.push(el('h2', {}, 'Reset a group member password'),
+    parts.push(el('h2', {}, icon('resetPassword'), 'Reset a group member password'),
       el('p', { className: 'soft' }, 'Set a temporary password for a user in your group and share it with them securely.'),
       form('reset-password', [['phone', 'User phone number', 'tel'], ['password', 'Temporary password (8+)', 'password']], 'Reset password'));
   }
@@ -48,7 +48,7 @@ function pageAdmin(s) {
   const groups = s.groups.map(g => {
     const nameInput = el('input', { value: g.name, required: true, minLength: 2, maxLength: 60, ariaLabel: t('Group name for {name}', { name: g.name }) });
     const nameHeading = el('b', {}, rawText(g.name));
-    const saveName = el('button', { onclick: async () => {
+    const saveName = el('button', { iconName: 'save', onclick: async () => {
       const trimmed = nameInput.value.trim();
       if (trimmed.length < 2 || trimmed.length > 60) {
         msg.textContent = t('Group name must be 2 to 60 characters');
@@ -66,23 +66,30 @@ function pageAdmin(s) {
     const status = el('select', { ariaLabel: t('Status for {name}', { name: g.name }) },
       el('option', { value: 'active', selected: g.status === 'active' }, 'Active'),
       el('option', { value: 'suspended', selected: g.status === 'suspended' }, 'Suspended'));
+    const statusLabel = el('label', {}, icon(status.value === 'suspended' ? 'suspend' : 'reactivate'), 'Group status', status);
     const expires = el('input', { type: 'date', ariaLabel: t('Subscription expiry for {name}', { name: g.name }) });
     expires.value = g.subscriptionExpiresAt || '';
+    const saveGroup = el('button', { iconName: status.value === 'suspended' ? 'suspend' : 'reactivate', onclick: () => post('admin-group', {
+      groupId: g.id, status: status.value, subscriptionExpiresAt: expires.value,
+    }) }, 'Save group');
+    status.onchange = () => {
+      saveGroup.iconName = status.value === 'suspended' ? 'suspend' : 'reactivate';
+      saveGroup.replaceChildren(icon(saveGroup.iconName), rawText(t('Save group')));
+      statusLabel.replaceChildren(icon(status.value === 'suspended' ? 'suspend' : 'reactivate'), rawText(t('Group status')), status);
+    };
     return el('div', { className: 'box' },
       nameHeading,
-      el('label', {}, 'Group name', nameInput),
+      el('label', {}, icon('groupName'), 'Group name', nameInput),
       saveName,
       el('div', { className: 'soft' }, g.managerName ? rawText(`${g.managerName} · ${g.managerPhone}`) : rawText(g.managerPhone || t('No manager account'))),
-      el('label', {}, 'Group status', status),
-      el('label', {}, 'Subscription expiry (blank means no expiry)', expires),
-      el('button', { onclick: () => post('admin-group', {
-        groupId: g.id, status: status.value, subscriptionExpiresAt: expires.value,
-      }) }, 'Save group'));
+      statusLabel,
+      el('label', {}, icon('subscriptionExpiry'), 'Subscription expiry (blank means no expiry)', expires),
+      saveGroup);
   });
   return [
-    el('p', { className: 'soft' }, 'Manage group access and subscriptions. Expired or suspended groups cannot sign in.'),
-    ...(groups.length ? groups : [el('p', { className: 'soft' }, 'No groups registered yet.')]),
-    el('h2', {}, 'Reset a manager password'),
+    el('p', { className: 'soft' }, icon('groupList'), 'Manage group access and subscriptions. Expired or suspended groups cannot sign in.'),
+    ...(groups.length ? groups : [el('p', { className: 'empty-state soft' }, icon('groupList'), 'No groups registered yet.')]),
+    el('h2', {}, icon('resetPassword'), 'Reset a manager password'),
     el('p', { className: 'soft' }, 'Set a temporary password and share it with the manager securely.'),
     form('reset-password', [['phone', 'Manager phone number', 'tel'], ['password', 'Temporary password (8+)', 'password']], 'Reset password'),
   ];

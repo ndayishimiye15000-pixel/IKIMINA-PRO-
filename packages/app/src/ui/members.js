@@ -3,13 +3,13 @@ function memberCard(s, m) {
   const u = s.user;
   const summary = el('summary', { className: 'compact-summary' },
     el('span', { className: 'avatar' }, (m.name || '?').trim().charAt(0).toUpperCase()),
-    el('span', { className: 'summary-person' }, el('b', {}, rawText(m.name)), el('span', { className: 'soft' }, rawText(m.phone))),
-    el('span', { className: 'summary-facts' }, el('strong', {}, rwf(m.savings)),
+    el('span', { className: 'summary-person' }, el('b', {}, icon('memberCard'), rawText(m.name)), el('span', { className: 'soft' }, icon('phone'), rawText(m.phone))),
+    el('span', { className: 'summary-facts' }, el('strong', {}, icon('savings'), rwf(m.savings)),
       m.dues && el('span', { className: `status status-${m.dues.status}` }, icon(m.dues.status === 'paid' ? 'check' : 'late'), t(m.dues.status))));
   const details = el('div', { className: 'card-details' },
-    el('div', { className: 'sum' }, rwf(m.savings)),
-    el('div', {}, t('Shares held: {held}{more}', { held: m.held, more: s.group.groupShares ? ' ' + t('of {shares} ({percent}%)', { shares: s.group.groupShares, percent: m.percent }) : '' })),
-    m.dues && el('div', { className: 'soft' }, t('Monthly saving: {amount} ({shares})', { amount: rwf(m.dues.monthly), shares: t('{count} share(s)', { count: m.shares }) })),
+    el('div', { className: 'sum' }, icon('savings'), rwf(m.savings)),
+    el('div', {}, icon('shares'), t('Shares held: {held}{more}', { held: m.held, more: s.group.groupShares ? ' ' + t('of {shares} ({percent}%)', { shares: s.group.groupShares, percent: m.percent }) : '' })),
+    m.dues && el('div', { className: 'soft' }, icon('savingsMonthly'), t('Monthly saving: {amount} ({shares})', { amount: rwf(m.dues.monthly), shares: t('{count} share(s)', { count: m.shares }) })),
     el('div', {}, t('Estimated return: {amount}', { amount: rwf(m.back) })),
     el('div', { className: 'soft' }, t('{percent}% of the profit so far ({amount}).', { percent: m.percent, amount: rwf(s.group.pool) })),
     m.dues && el('div', { className: 'soft' }, duesLine(m.dues)),
@@ -21,7 +21,7 @@ function memberCard(s, m) {
     m.record && s.group.monthly > 0 &&
       form('moreShares', [['shares', t('Extra shares to save every month (from next month)'), 'number']], t('Add shares'), { memberId: m.id }),
     m.record && savingForm(m, s.group.shareValue),
-    ...(m.entries && m.id !== u.memberId ? [el('div', { className: 'soft' }, t('Latest entries (manager can correct):')), ...m.entries.map(entryRow)] : []));
+    ...(m.entries && m.id !== u.memberId ? [el('div', { className: 'soft' }, icon('savingsHistory'), t('Latest entries (manager can correct):')), ...m.entries.map(entryRow)] : []));
   return el('details', { className: 'box compact-card', open: !matchMedia('(max-width: 600px)').matches }, summary, details);
 }
 function memberForm(s) {
@@ -51,7 +51,7 @@ function pageMembers(s) {
     ...(s.members.length ? s.members.map(m => memberCard(s, m)) : [el('p', { className: 'empty-state soft' }, icon('members'), t('No members yet.'))]),
   ];
   if (u.role === 'manager' || u.role === 'treasurer') {
-    parts.push(el('h2', {}, 'Record a member'),
+    parts.push(    el('h2', {}, icon('memberAdd'), 'Record a member'),
       el('p', { className: 'soft' }, 'Each person chooses their own shares and saves the same amount every month for 12 months. The first month is saved now.'),
       memberForm(s));
   }

@@ -85,6 +85,8 @@ globalThis.IKIMINA_TRANSLATIONS = {
     'Could not load groups': 'Could not load groups', 'Enter a valid date': 'Enter a valid date',
     'Password needs 8 or more characters': 'Password needs 8 or more characters',
     'EN': 'EN', 'RW': 'RW', 'Member': 'Member', 'Paid': 'Paid', 'Pending': 'Pending',
+    'Language: English': 'Language: English', 'Language: Kinyarwanda': 'Language: Kinyarwanda',
+    'No guarantee requests yet.': 'No guarantee requests yet.',
     'Approved': 'Approved', 'Rejected': 'Rejected', 'Completed': 'Completed', 'Late': 'Late',
     'Waiting': 'Waiting', 'paid': 'paid', 'pending': 'pending', 'approved': 'approved',
     'rejected': 'rejected', 'completed': 'completed', 'late': 'late', 'waiting': 'waiting',
@@ -214,6 +216,8 @@ globalThis.IKIMINA_TRANSLATIONS = {
     'Could not load groups': 'Ntibishobotse gufungura amatsinda', 'Enter a valid date': 'Andika itariki yemewe',
     'Password needs 8 or more characters': 'Ijambo ry’ibanga rigomba kugira inyuguti 8 cyangwa zirenga',
     'EN': 'EN', 'RW': 'RW', 'Member': 'Umunyamuryango', 'Paid': 'Yishyuwe', 'Pending': 'Itegereje',
+    'Language: English': 'Ururimi: Icyongereza', 'Language: Kinyarwanda': 'Ururimi: Ikinyarwanda',
+    'No guarantee requests yet.': 'Nta busabe bw’ingwate buraboneka.',
     'Approved': 'Yemejwe', 'Rejected': 'Yanzwe', 'Completed': 'Byarangiye', 'Late': 'Yakererewe',
     'Waiting': 'Itegereje', 'paid': 'yishyuwe', 'pending': 'itegereje', 'approved': 'yemejwe',
     'rejected': 'yanzwe', 'completed': 'yarangiye', 'late': 'yakererewe', 'waiting': 'itegereje',
@@ -313,7 +317,7 @@ function languageSwitch() {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'language-switch';
-  button.setAttribute('aria-label', uiLanguage === 'en' ? 'Language: English' : 'Ururimi: Ikinyarwanda');
+  button.setAttribute('aria-label', t(uiLanguage === 'en' ? 'Language: English' : 'Language: Kinyarwanda'));
   const en = document.createElement('span');
   en.textContent = 'EN';
   en.className = uiLanguage === 'en' ? 'language-current' : '';
