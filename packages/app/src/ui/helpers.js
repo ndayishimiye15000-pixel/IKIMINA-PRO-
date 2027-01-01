@@ -1,20 +1,23 @@
 // Pieces used by more than one page.
-function loanForm(c, people) {
-  const f = form('loans', [['amount', t('Amount') , 'number'], ['months', t('Months (1 to {months})', { months: c.maxMonths }), 'number'],
-    ['g1', t('Guarantor 1'), 'select', people], ['g2', t('Guarantor 2'), 'select', people]], t('Send request'));
+function loanForm(c, people, requiresGuarantors = true, ownFree = 0) {
+  const fields = [['amount', t('Amount'), 'number'], ['months', t('Months (1 to {months})', { months: c.maxMonths }), 'number']];
+  if (requiresGuarantors) fields.push(['g1', t('Guarantor 1'), 'select', people], ['g2', t('Guarantor 2'), 'select', people]);
+  const f = form('loans', fields, t('Send request'));
   f.elements.months.min = 1;
   f.elements.months.max = c.maxMonths;
   const info = el('p', { className: 'soft' });
   const why = el('input', { name: 'reason', placeholder: t('Why do you need more? (short)'), maxLength: 100, hidden: true });
   f.insertBefore(info, f.lastChild);
   f.insertBefore(why, f.lastChild);
-  let limit = null;
+  let limit = requiresGuarantors ? null : ownFree;
   const check = () => {
     const over = limit != null && Number(f.elements.amount.value) > limit;
     why.hidden = !over;
     why.required = over;
     if (over) info.textContent = t('This is above your limit of {amount}. Write a reason. The treasurer will check and the manager will decide.', { amount: rwf(limit) });
-    else if (limit != null) info.textContent = t('With these guarantors you can ask up to {amount}.', { amount: rwf(limit) });
+    else if (limit != null) info.textContent = t(requiresGuarantors
+      ? 'With these guarantors you can ask up to {amount}.'
+      : 'With your savings you can ask up to {amount}.', { amount: rwf(limit) });
   };
   const refresh = async () => {
     limit = null;
@@ -30,8 +33,9 @@ function loanForm(c, people) {
     limit = out.limit;
     check();
   };
-  f.elements.g1.onchange = f.elements.g2.onchange = refresh;
+  if (requiresGuarantors) f.elements.g1.onchange = f.elements.g2.onchange = refresh;
   f.elements.amount.oninput = check;
+  check();
   return f;
 }
 
