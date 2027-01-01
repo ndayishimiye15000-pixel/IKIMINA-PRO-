@@ -53,12 +53,13 @@ const FIELDS: Record<(typeof TABLES)[number], string[]> = {
   expenses: ['id', 'group_id', 'amount', 'description', 'spent_on', 'recorded_by'],
   cycle_settlements: [
     'id', 'group_id', 'cycle_start', 'cycle_end', 'closed_at', 'closed_by', 'cash_available',
-    'total_savings', 'total_profit', 'total_deductions', 'total_payout', 'cash_difference',
-    'rounding_difference', 'cash_shortfall', 'unallocated_profit',
+    'total_savings', 'total_profit', 'total_profit_charges', 'system_subscription_charge',
+    'manager_reward_charge', 'treasurer_reward_charge', 'total_deductions', 'total_payout',
+    'cash_difference', 'rounding_difference', 'cash_shortfall', 'unallocated_profit',
   ],
   cycle_settlement_payouts: [
-    'id', 'settlement_id', 'member_id', 'paid_shares', 'savings', 'profit', 'deductions',
-    'loan_deduction', 'penalty_deduction', 'amount', 'remaining_debt', 'cash_reduction',
+    'id', 'settlement_id', 'member_id', 'paid_shares', 'savings', 'profit', 'profit_charge', 'role_reward',
+    'deductions', 'loan_deduction', 'penalty_deduction', 'amount', 'remaining_debt', 'cash_reduction',
   ],
 };
 
@@ -88,6 +89,18 @@ function rowValue(value: unknown, field: string): unknown {
 function normalizeRow(table: (typeof TABLES)[number], row: Row): Row {
   const normalized = Object.fromEntries(FIELDS[table].map(field => [field, rowValue(row[field] ?? null, field)]));
   if (table === 'groups' && normalized.loans_need_guarantors == null) normalized.loans_need_guarantors = true;
+  if (table === 'cycle_settlements') {
+    for (const field of [
+      'total_profit_charges', 'system_subscription_charge', 'manager_reward_charge', 'treasurer_reward_charge',
+    ]) {
+      if (normalized[field] == null) normalized[field] = 0;
+    }
+  }
+  if (table === 'cycle_settlement_payouts') {
+    for (const field of ['profit_charge', 'role_reward']) {
+      if (normalized[field] == null) normalized[field] = 0;
+    }
+  }
   if (table === 'groups' && !normalized.cycle_end && typeof normalized.cycle_start === 'string') {
     const [year, month, day] = normalized.cycle_start.split('-').map(Number);
     normalized.cycle_end = new Date(Date.UTC(year, month + 10, day)).toISOString().slice(0, 10);

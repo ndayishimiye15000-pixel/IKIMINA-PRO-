@@ -39,8 +39,14 @@ Settings and confirm it once. The preview distributes collected loan interest
 and paid penalties, less recorded expenses, by shares actually paid. Unpaid
 loans and penalties are deducted from each member's amount; any remaining debt,
 cash shortfall, cash difference, and rounding difference are retained in the
-settlement history. Expense and settlement records are kept in Firestore and
-cannot be deleted through the app.
+settlement history. The system subscription, manager reward, and treasurer
+reward each charge 5,000 RWF from profit, allocated by paid shares with
+rounding that totals exactly 15,000 RWF. The manager and treasurer each receive
+their 5,000 RWF reward in addition to their net share-out; the 5,000 RWF system
+subscription is paid from group cash. Closeout is blocked when profit after
+expenses is below 15,000 RWF; charges are never taken from savings. Expense
+and settlement records are kept in Firestore and cannot be deleted through the
+app.
 
 The current SQL handlers run against an in-memory PGlite cache to preserve the
 existing transaction and finance behavior. SQL transactions are committed to

@@ -30,6 +30,7 @@ test('cycle share-out is manager-only, accounts for paid shares and expenses, ca
     expect((await call('cycle', { start: '2027-01-01', end: '2027-06-30' }, manager)).status).toBe(200);
     expect((await call('members', { name: 'Alice', phone: '2', role: 'treasurer', shares: 1, password: 'password1' }, manager)).status).toBe(200);
     expect((await call('members', { name: 'Bob', phone: '3', role: 'member', shares: 2, password: 'password1' }, manager)).status).toBe(200);
+    const managerMember = Number((await db.query(`select id from members where phone = '1'`)).rows[0].id);
     const alice = Number((await db.query(`select id from members where phone = '2'`)).rows[0].id);
     const bob = Number((await db.query(`select id from members where phone = '3'`)).rows[0].id);
     const treasurer = (await call('login', { phone: '2', password: 'password1' })).cookie;
@@ -39,10 +40,12 @@ test('cycle share-out is manager-only, accounts for paid shares and expenses, ca
       expect((await call('savings', { memberId: alice, amount: 100 }, manager)).status).toBe(200);
       expect((await call('savings', { memberId: bob, amount: 200 }, treasurer)).status).toBe(200);
     }
-    for (const day of ['2027-05-01', '2027-06-01']) {
+    for (const day of ['2027-05-01']) {
       currentDay = day;
       expect((await call('savings', { memberId: alice, amount: 100 }, manager)).status).toBe(200);
     }
+    currentDay = '2027-06-01';
+    expect((await call('savings', { memberId: managerMember, amount: 100 }, treasurer)).status).toBe(200);
     currentDay = '2027-06-30';
     expect((await call('expense', { date: currentDay, amount: 1, description: 'Room rental' }, manager)).status).toBe(200);
     expect((await call('expense', { date: currentDay, amount: 1, description: 'Room rental' }, treasurer)).status).toBe(403);
@@ -60,31 +63,69 @@ test('cycle share-out is manager-only, accounts for paid shares and expenses, ca
     const preview = await call('cycle/preview', undefined, manager);
     expect(preview.status).toBe(200);
     expect(preview.body).toMatchObject({
-      closed: false,
-      totalSavings: 1400,
+      canClose: false,
       totalProfit: 101,
-      cashAvailable: 801,
-      totalPayout: 801,
-      cashDifference: 0,
-      cashShortfall: 26,
+      totalProfitCharges: 0,
+    });
+    expect(preview.body.chargeWarning).toContain('15,000 RWF');
+    expect((await call('cycle/close', {}, manager)).status).toBe(409);
+    expect(Number((await db.query('select count(*) count from cycle_settlements')).rows[0].count)).toBe(0);
+    expect(Number((await db.query('select sum(amount) amount from savings')).rows[0].amount)).toBe(1400);
+
+    await db.query(`insert into penalty_payments (member_id, amount, paid_on) values ($1, 15000, '2027-06-30')`, [alice]);
+    const fundedPreview = await call('cycle/preview', undefined, manager);
+    expect(fundedPreview.body).toMatchObject({
+      canClose: true,
+      totalSavings: 1400,
+      totalProfit: 15101,
+      totalProfitCharges: 15000,
+      netProfit: 101,
+      cashAvailable: 10801,
+      totalPayout: 10655,
+      cashDifference: 146,
+      cashShortfall: 0,
       roundingDifference: 0,
     });
-    expect(preview.body.payouts.find((p: any) => p.id === alice)).toMatchObject({
-      shares: 6, savings: 600, profit: 43, deductions: 643, loanDeduction: 643, amount: 0, remainingDebt: 57,
+    const managerPayout = fundedPreview.body.payouts.find((p: any) => p.id === managerMember);
+    const alicePayout = fundedPreview.body.payouts.find((p: any) => p.id === alice);
+    const bobPayout = fundedPreview.body.payouts.find((p: any) => p.id === bob);
+    expect(managerPayout).toMatchObject({
+      shares: 1, grossProfit: 1079, charge: 1072, netProfit: 7,
+      roleReward: 5000, savings: 100, penaltyDeduction: 110, amount: 4997,
     });
-    expect(preview.body.payouts.find((p: any) => p.id === bob)).toMatchObject({
-      shares: 8, savings: 800, profit: 58, deductions: 31, penaltyDeduction: 31, amount: 801, cashReduction: 26,
+    expect(alicePayout).toMatchObject({
+      shares: 5, grossProfit: 5393, charge: 5357, netProfit: 36, savings: 500,
+      roleReward: 5000, loanDeduction: 700, penaltyDeduction: 5, amount: 4831, remainingDebt: 0,
     });
+    expect(bobPayout).toMatchObject({
+      shares: 8, grossProfit: 8629, charge: 8571, netProfit: 58, savings: 800,
+      roleReward: 0, penaltyDeduction: 31, amount: 827,
+    });
+    expect(managerPayout.sharePercent).toBeCloseTo(100 / 14, 8);
+    expect(alicePayout.sharePercent).toBeCloseTo(500 / 14, 8);
+    expect(bobPayout.sharePercent).toBeCloseTo(800 / 14, 8);
+    expect(fundedPreview.body.payouts.reduce((sum: number, p: any) => sum + p.charge, 0)).toBe(15000);
+    expect(fundedPreview.body.payouts.reduce((sum: number, p: any) => sum + p.netProfit, 0)).toBe(101);
+    expect(fundedPreview.body.payouts.reduce((sum: number, p: any) => sum + p.roleReward, 0)).toBe(10000);
+
+    await db.query(`update users set role = 'member' where phone = '2'`);
+    const noTreasurerPreview = await call('cycle/preview', undefined, manager);
+    expect(noTreasurerPreview.body.canClose).toBe(false);
+    expect(noTreasurerPreview.body.chargeWarning).toContain('Assign a treasurer');
+    expect((await call('cycle/close', {}, manager)).status).toBe(409);
+    await db.query(`update users set role = 'treasurer' where phone = '2'`);
 
     expect((await call('cycle/close', {}, manager)).status).toBe(200);
     expect((await call('cycle/close', {}, manager)).status).toBe(409);
     const closed = await call('cycle/preview', undefined, manager);
     expect(closed.status).toBe(200);
     expect(closed.body.closed).toBe(true);
-    expect(closed.body.payouts.find((p: any) => p.id === bob).amount).toBe(801);
+    expect(closed.body.payouts.find((p: any) => p.id === bob).amount).toBe(827);
+    expect(closed.body.payouts.find((p: any) => p.id === alice).charge).toBe(5357);
+    expect(closed.body.payouts.find((p: any) => p.id === managerMember).roleReward).toBe(5000);
     expect(Number((await db.query(`select sum(amount) amount from repayments
-      where loan_id = $1 and source = 'settlement'`, [loan.rows[0].id])).rows[0].amount)).toBe(643);
-    expect((await call('state', undefined, manager)).body.members.find((m: any) => m.id === alice).savings).toBe(600);
+      where loan_id = $1 and source = 'settlement'`, [loan.rows[0].id])).rows[0].amount)).toBe(700);
+    expect((await call('state', undefined, manager)).body.members.find((m: any) => m.id === alice).savings).toBe(500);
     expect((await call('cycle', { start: '2027-07-01', end: '2027-12-31' }, manager)).status).toBe(200);
     const state = await call('state', undefined, treasurer);
     expect(state.body.settlements).toHaveLength(1);

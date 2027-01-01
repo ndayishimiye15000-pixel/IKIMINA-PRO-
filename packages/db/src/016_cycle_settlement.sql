@@ -30,13 +30,18 @@ create table cycle_settlements (
   cash_available bigint not null check (cash_available >= 0),
   total_savings bigint not null check (total_savings >= 0),
   total_profit bigint not null,
+  total_profit_charges bigint not null default 0 check (total_profit_charges >= 0),
+  system_subscription_charge bigint not null default 0 check (system_subscription_charge >= 0),
+  manager_reward_charge bigint not null default 0 check (manager_reward_charge >= 0),
+  treasurer_reward_charge bigint not null default 0 check (treasurer_reward_charge >= 0),
   total_deductions bigint not null check (total_deductions >= 0),
   total_payout bigint not null check (total_payout >= 0),
   cash_difference bigint not null,
   rounding_difference bigint not null,
   cash_shortfall bigint not null check (cash_shortfall >= 0),
   unallocated_profit bigint not null,
-  unique (group_id, cycle_start, cycle_end)
+  unique (group_id, cycle_start, cycle_end),
+  check (total_profit_charges = system_subscription_charge + manager_reward_charge + treasurer_reward_charge)
 );
 create table cycle_settlement_payouts (
   id serial primary key,
@@ -45,6 +50,8 @@ create table cycle_settlement_payouts (
   paid_shares numeric(20, 6) not null check (paid_shares >= 0),
   savings bigint not null check (savings >= 0),
   profit bigint not null,
+  profit_charge bigint not null default 0 check (profit_charge >= 0),
+  role_reward bigint not null default 0 check (role_reward >= 0),
   deductions bigint not null check (deductions >= 0),
   loan_deduction bigint not null check (loan_deduction >= 0),
   penalty_deduction bigint not null check (penalty_deduction >= 0),

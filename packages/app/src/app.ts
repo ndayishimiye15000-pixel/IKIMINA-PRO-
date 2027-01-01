@@ -8,6 +8,12 @@ import { addMonths, cycleInfo, statement } from '../../shared/src/loan';
 import { monthlyDues, returnShare, toShares } from '../../shared/src/shares';
 
 type User = { id: number; role: Role; groupId: number; memberId: number; name: string };
+const CYCLE_PROFIT_CHARGES = [
+  { name: 'System subscription', amount: 5_000 },
+  { name: 'Manager reward', amount: 5_000 },
+  { name: 'Treasurer reward', amount: 5_000 },
+];
+const CYCLE_PROFIT_CHARGE_TOTAL = CYCLE_PROFIT_CHARGES.reduce((sum, charge) => sum + charge.amount, 0);
 
 export async function migrate(db: any) {
   await db.exec('create table if not exists migrations (name text primary key)');
@@ -196,6 +202,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       - coalesce((select sum(l.amount) from loans l join members m on m.id = l.member_id
         where m.group_id = $1 and l.status in ('approved', 'paid')), 0)
       - coalesce((select sum(e.amount) from expenses e where e.group_id = $1), 0)
+      - coalesce((select sum(s.system_subscription_charge) from cycle_settlements s where s.group_id = $1), 0)
       - coalesce((select sum(p.amount) from cycle_settlement_payouts p
         join cycle_settlements s on s.id = p.settlement_id where s.group_id = $1), 0) amount`, [groupId], on);
     return Number(r.amount);
@@ -264,38 +271,57 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
   const settlementHistory = async (groupId: number, on = db) => {
     const settlements = await all(`select * from cycle_settlements where group_id = $1
       order by cycle_end desc, id desc`, [groupId], on);
-    return Promise.all(settlements.map(async settlement => ({
-      id: Number(settlement.id),
-      start: settlement.cycle_start,
-      end: settlement.cycle_end,
-      closedAt: settlement.closed_at,
-      cashAvailable: Number(settlement.cash_available),
-      totalSavings: Number(settlement.total_savings),
-      totalProfit: Number(settlement.total_profit),
-      totalDeductions: Number(settlement.total_deductions),
-      totalPayout: Number(settlement.total_payout),
-      cashDifference: Number(settlement.cash_difference),
-      roundingDifference: Number(settlement.rounding_difference),
-      cashShortfall: Number(settlement.cash_shortfall),
-      unallocatedProfit: Number(settlement.unallocated_profit),
-      payouts: (await all(`select p.member_id, m.name, p.paid_shares, p.savings, p.profit,
-        p.deductions, p.loan_deduction, p.penalty_deduction, p.amount, p.remaining_debt, p.cash_reduction
-        from cycle_settlement_payouts p join members m on m.id = p.member_id
-        where p.settlement_id = $1 order by m.name, m.id`, [settlement.id], on)).map(row => ({
-        id: Number(row.member_id),
-        memberId: Number(row.member_id),
-        member: row.name,
-        shares: Number(row.paid_shares),
-        savings: Number(row.savings),
-        profit: Number(row.profit),
-        deductions: Number(row.deductions),
-        loanDeduction: Number(row.loan_deduction),
-        penaltyDeduction: Number(row.penalty_deduction),
-        amount: Number(row.amount),
-        remainingDebt: Number(row.remaining_debt),
-        cashReduction: Number(row.cash_reduction),
-      })),
-    })));
+      return Promise.all(settlements.map(async settlement => {
+        const payouts = (await all(`select p.member_id, m.name, p.paid_shares, p.savings, p.profit,
+          p.profit_charge, p.role_reward, p.deductions, p.loan_deduction, p.penalty_deduction, p.amount,
+          p.remaining_debt, p.cash_reduction
+          from cycle_settlement_payouts p join members m on m.id = p.member_id
+          where p.settlement_id = $1 order by m.name, m.id`, [settlement.id], on)).map(row => ({
+          id: Number(row.member_id),
+          memberId: Number(row.member_id),
+          member: row.name,
+          shares: Number(row.paid_shares),
+          savings: Number(row.savings),
+          grossProfit: Number(row.profit),
+          profit: Number(row.profit),
+          charge: Number(row.profit_charge),
+          netProfit: Number(row.profit) - Number(row.profit_charge),
+          roleReward: Number(row.role_reward),
+          deductions: Number(row.deductions),
+          loanDeduction: Number(row.loan_deduction),
+          penaltyDeduction: Number(row.penalty_deduction),
+          amount: Number(row.amount),
+          remainingDebt: Number(row.remaining_debt),
+          cashReduction: Number(row.cash_reduction),
+        }));
+        const totalShares = payouts.reduce((sum, payout) => sum + payout.shares, 0);
+        return {
+          id: Number(settlement.id),
+          start: settlement.cycle_start,
+          end: settlement.cycle_end,
+          closedAt: settlement.closed_at,
+          cashAvailable: Number(settlement.cash_available),
+          totalSavings: Number(settlement.total_savings),
+          totalProfit: Number(settlement.total_profit),
+          totalProfitCharges: Number(settlement.total_profit_charges),
+          profitCharges: [
+            { name: 'System subscription', amount: Number(settlement.system_subscription_charge) },
+            { name: 'Manager reward', amount: Number(settlement.manager_reward_charge) },
+            { name: 'Treasurer reward', amount: Number(settlement.treasurer_reward_charge) },
+          ],
+          netProfit: Number(settlement.total_profit) - Number(settlement.total_profit_charges),
+          totalDeductions: Number(settlement.total_deductions),
+          totalPayout: Number(settlement.total_payout),
+          cashDifference: Number(settlement.cash_difference),
+          roundingDifference: Number(settlement.rounding_difference),
+          cashShortfall: Number(settlement.cash_shortfall),
+          unallocatedProfit: Number(settlement.unallocated_profit),
+          payouts: payouts.map(payout => ({
+            ...payout,
+            sharePercent: totalShares > 0 ? payout.shares / totalShares * 100 : 0,
+          })),
+        };
+      }));
   };
 
   async function cycleSettlement(groupId: number, on = db) {
@@ -310,6 +336,9 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     }
 
     const members = await all('select id, name, joined_on::text as joined_on from members where group_id = $1 order by id', [groupId], on);
+    const rewardRecipients = await all(`select member_id, role from users
+      where group_id = $1 and role in ('manager', 'treasurer') and member_id is not null`,
+    [groupId], on);
     const savings = await all(`select s.member_id, coalesce(sum(s.amount), 0) amount from savings s
       join members m on m.id = s.member_id
       where m.group_id = $1 and s.voided_at is null and s.paid_on between $2 and $3
@@ -336,10 +365,43 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     const savingsByMember = new Map(savings.map(row => [Number(row.member_id), Number(row.amount)]));
     const sharesByMember = new Map(paidShares.map(row => [Number(row.member_id), Number(row.shares)]));
     const takenByMember = new Map(taken.map(row => [Number(row.member_id), Number(row.amount)]));
-    const profitByMember = splitWeighted(profit, members.map(member => ({
+    const paidShareWeights = members.map(member => ({
       id: Number(member.id),
       weight: Math.round((sharesByMember.get(Number(member.id)) ?? 0) * 1_000_000),
-    })));
+    }));
+    const totalPaidShareWeight = paidShareWeights.reduce((sum, row) => sum + row.weight, 0);
+    const chargeWarning = profit < CYCLE_PROFIT_CHARGE_TOTAL
+      ? 'Profit after expenses must be at least 15,000 RWF to cover the cycle charges. The cycle cannot close, and no charges will be taken from savings.'
+      : totalPaidShareWeight <= 0
+        ? 'No shares were paid during this cycle, so the charges cannot be allocated. The cycle cannot close.'
+        : !rewardRecipients.some(row => row.role === 'treasurer')
+          ? 'Assign a treasurer before closing the cycle so the treasurer reward can be paid.'
+        : null;
+    const canClose = chargeWarning === null;
+    const profitChargeByMember = canClose
+      ? splitWeighted(CYCLE_PROFIT_CHARGE_TOTAL, paidShareWeights)
+      : new Map(members.map(member => [Number(member.id), 0]));
+    const netProfitByMember = splitWeighted(
+      profit - (canClose ? CYCLE_PROFIT_CHARGE_TOTAL : 0),
+      paidShareWeights,
+    );
+    const roleRewardByMember = new Map(members.map(member => [Number(member.id), 0]));
+    if (canClose) {
+      for (const role of ['manager', 'treasurer'] as const) {
+        const recipients = rewardRecipients.filter(row => row.role === role);
+        const rewardName = role === 'manager' ? 'Manager reward' : 'Treasurer reward';
+        const rewardAmount = CYCLE_PROFIT_CHARGES.find(charge => charge.name === rewardName)?.amount ?? 0;
+        const allocations = splitWeighted(rewardAmount, recipients.map(row => ({
+          id: Number(row.member_id),
+          weight: 1,
+        })));
+        for (const [memberId, amount] of allocations) roleRewardByMember.set(memberId, amount);
+      }
+    }
+    const profitByMember = new Map(members.map(member => {
+      const memberId = Number(member.id);
+      return [memberId, (netProfitByMember.get(memberId) ?? 0) + (profitChargeByMember.get(memberId) ?? 0)];
+    }));
 
     const loans = await all(`select l.id, l.member_id, m.group_id, l.amount, l.interest_rate, l.months, l.status,
       l.start_date::text as start_date from loans l join members m on m.id = l.member_id
@@ -385,7 +447,10 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       const saved = savingsByMember.get(memberId) ?? 0;
       const takenSavings = takenByMember.get(memberId) ?? 0;
       const profitShare = profitByMember.get(memberId) ?? 0;
-      const beforeDebt = Math.max(0, saved + profitShare - takenSavings);
+      const profitCharge = profitChargeByMember.get(memberId) ?? 0;
+      const netProfit = profitShare - profitCharge;
+      const roleReward = roleRewardByMember.get(memberId) ?? 0;
+      const beforeDebt = Math.max(0, saved + netProfit + roleReward - takenSavings);
       const loanDeduction = Math.min(loanDebt.get(memberId) ?? 0, beforeDebt);
       const penaltyDeduction = Math.min(penaltyDebt.get(memberId) ?? 0, beforeDebt - loanDeduction);
       const deductions = takenSavings + loanDeduction + penaltyDeduction;
@@ -393,8 +458,15 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         id: memberId,
         member: member.name,
         shares: sharesByMember.get(memberId) ?? 0,
+        sharePercent: totalPaidShareWeight > 0
+          ? Math.round((sharesByMember.get(memberId) ?? 0) * 1_000_000) / totalPaidShareWeight * 100
+          : 0,
         savings: saved,
         profit: profitShare,
+        grossProfit: profitShare,
+        charge: profitCharge,
+        netProfit,
+        roleReward,
         deductions,
         loanDeduction,
         penaltyDeduction,
@@ -407,7 +479,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
 
     const expectedPayout = rows.reduce((sum, row) => sum + row.amount, 0);
     const rawCash = await availableCash(groupId, on);
-    const cashAvailable = Math.max(0, rawCash);
+    const cashAvailable = Math.max(0, rawCash - (canClose ? CYCLE_PROFIT_CHARGES[0].amount : 0));
     if (expectedPayout > cashAvailable) {
       const paidByMember = splitWeighted(cashAvailable, rows.map(row => ({ id: row.id, weight: row.amount })));
       for (const row of rows) {
@@ -421,10 +493,16 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     const unallocatedProfit = profit - allocatedProfit;
     return {
       closed: false,
+      canClose,
+      chargeWarning,
       start: g.s,
       end: g.e,
       totalSavings: members.reduce((sum, member) => sum + (savingsByMember.get(Number(member.id)) ?? 0), 0),
       totalProfit: profit,
+      totalProfitCharges: canClose ? CYCLE_PROFIT_CHARGE_TOTAL : 0,
+      requiredProfitCharges: CYCLE_PROFIT_CHARGE_TOTAL,
+      profitCharges: CYCLE_PROFIT_CHARGES,
+      netProfit: profit - (canClose ? CYCLE_PROFIT_CHARGE_TOTAL : 0),
       totalDeductions: rows.reduce((sum, row) => sum + row.deductions, 0),
       cashAvailable,
       totalPayout,
@@ -1204,13 +1282,16 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
           await tx.query('select id from groups where id = $1 for update', [u!.groupId]);
           const preview = await cycleSettlement(u!.groupId, tx);
           need(!preview.closed, 'This cycle has already been closed.', 409);
+          need(preview.canClose, preview.chargeWarning ?? 'Cycle charges cannot be allocated.', 409);
           const settlement = await one(`insert into cycle_settlements
             (group_id, cycle_start, cycle_end, closed_by, cash_available, total_savings, total_profit,
+              total_profit_charges, system_subscription_charge, manager_reward_charge, treasurer_reward_charge,
               total_deductions, total_payout, cash_difference, rounding_difference, cash_shortfall, unallocated_profit)
-            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id`,
+            values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) returning id`,
           [u!.groupId, preview.start, preview.end, u!.id, preview.cashAvailable, preview.totalSavings,
-            preview.totalProfit, preview.totalDeductions, preview.totalPayout, preview.cashDifference,
-            preview.roundingDifference, preview.cashShortfall, preview.unallocatedProfit], tx);
+            preview.totalProfit, preview.totalProfitCharges, ...CYCLE_PROFIT_CHARGES.map(charge => charge.amount),
+            preview.totalDeductions, preview.totalPayout, preview.cashDifference, preview.roundingDifference,
+            preview.cashShortfall, preview.unallocatedProfit], tx);
           for (const payout of preview.payouts) {
             let loanDeduction = payout.loanDeduction;
             const loans = await all(`select l.id, l.member_id, m.group_id, l.amount, l.interest_rate, l.months,
@@ -1232,12 +1313,12 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
               [payout.id, payout.penaltyDeduction, today(), u!.groupId]);
             }
             await tx.query(`insert into cycle_settlement_payouts
-              (settlement_id, member_id, paid_shares, savings, profit, deductions, loan_deduction,
-                penalty_deduction, amount, remaining_debt, cash_reduction)
-              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-            [settlement.id, payout.id, payout.shares, payout.savings, payout.profit, payout.deductions,
-              payout.loanDeduction, payout.penaltyDeduction, payout.amount, payout.remainingDebt,
-              payout.cashReduction], tx);
+              (settlement_id, member_id, paid_shares, savings, profit, profit_charge, role_reward,
+                deductions, loan_deduction, penalty_deduction, amount, remaining_debt, cash_reduction)
+              values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+            [settlement.id, payout.id, payout.shares, payout.savings, payout.profit, payout.charge,
+              payout.roleReward, payout.deductions, payout.loanDeduction, payout.penaltyDeduction,
+              payout.amount, payout.remainingDebt, payout.cashReduction], tx);
           }
           return settlement.id;
         });
