@@ -1,4 +1,4 @@
-// Settings page: share value and cycle start (manager), and password (everyone).
+// Settings page: share value and saving cycle (manager), and password (everyone).
 function pageSettings(s) {
   const parts = [];
   parts.push(el('h2', {}, icon('groupName'), 'Group name'));
@@ -27,12 +27,20 @@ function pageSettings(s) {
       el('p', { className: 'soft' }, t('Only the group manager can change the group name.')));
   }
   if (s.user.role === 'manager') {
-    const cf = form('cycle', [['start', 'Cycle start date', 'date']], 'Save start date');
+    const cf = form('cycle', [['start', 'Start date', 'date'], ['end', 'End date', 'date']], 'Save saving cycle');
     cf.elements.start.value = s.cycle.start;
+    cf.elements.end.value = s.cycle.end;
+    const minEnd = start => {
+      const next = new Date(`${start}T12:00:00`);
+      next.setDate(next.getDate() + 1);
+      return next.toISOString().slice(0, 10);
+    };
+    cf.elements.end.min = minEnd(s.cycle.start);
+    cf.elements.start.onchange = () => { cf.elements.end.min = minEnd(cf.elements.start.value); };
     const sf = form('shares', [['value', 'Value of one share (RWF)', 'number']], 'Save share');
     sf.elements.value.value = s.group.shareValue || '';
-    parts.push(el('h2', {}, icon('shareValue'), 'Share'), sf, el('h2', {}, icon('cycleStart'), 'Cycle start'),
-      el('p', { className: 'soft' }, 'The first month of the 12-month cycle.'), cf);
+    parts.push(el('h2', {}, icon('shareValue'), 'Share'), sf, el('h2', {}, icon('cycleStart'), 'Saving cycle'),
+      el('p', { className: 'soft' }, t('Choose the start and end dates for the saving cycle.')), cf);
   }
   parts.push(el('h2', {}, icon('password'), 'Change password'),
     form('password', [['old', 'Old password', 'password'], ['password', 'New password (8+)', 'password']], 'Change password'));

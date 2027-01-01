@@ -3,9 +3,12 @@
 ## Groups and administration
 
 Groups can register from the sign-in page. New groups start with the default
-interest rate and configure their share value and cycle from Settings. User
-accounts and financial records are scoped to their group; group names are
-returned only to signed-in group users.
+interest rate and configure their share value and saving cycle from Settings.
+Managers set the cycle start and end dates together; its length counts calendar
+months inclusively. Existing groups retain a 12-month cycle after migration.
+Changing the range is blocked if it would put a recorded payment outside the
+cycle. User accounts and financial records are scoped to their group; group
+names are returned only to signed-in group users.
 
 Set `SUPER_ADMIN_PHONE` and `SUPER_ADMIN_PASSWORD` in the server environment to
 bootstrap the platform administrator account on its first login. Choose a phone

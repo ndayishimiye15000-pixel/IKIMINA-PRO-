@@ -28,7 +28,7 @@ const TABLES = [
 ] as const;
 
 const FIELDS: Record<(typeof TABLES)[number], string[]> = {
-  groups: ['id', 'name', 'interest_rate', 'interest_type', 'cycle_start', 'share_value', 'start_shares'],
+  groups: ['id', 'name', 'interest_rate', 'interest_type', 'cycle_start', 'cycle_end', 'share_value', 'start_shares'],
   members: ['id', 'group_id', 'name', 'phone', 'joined_on', 'shares'],
   users: ['id', 'group_id', 'member_id', 'phone', 'password_hash', 'role'],
   savings: ['id', 'member_id', 'amount', 'paid_on', 'voided_at', 'void_reason'],
@@ -60,7 +60,7 @@ const COMPOSITE_KEYS: Partial<Record<(typeof TABLES)[number], string[]>> = {
 };
 
 const dateFields = new Set([
-  'cycle_start', 'joined_on', 'paid_on', 'start_date', 'taken_on', 'decided_on', 'bought_on',
+  'cycle_start', 'cycle_end', 'joined_on', 'paid_on', 'start_date', 'taken_on', 'decided_on', 'bought_on',
 ]);
 const metadataRef = 'system/storage';
 const maxTransactionChanges = 400;
@@ -71,7 +71,12 @@ function rowValue(value: unknown, field: string): unknown {
 }
 
 function normalizeRow(table: (typeof TABLES)[number], row: Row): Row {
-  return Object.fromEntries(FIELDS[table].map(field => [field, rowValue(row[field] ?? null, field)]));
+  const normalized = Object.fromEntries(FIELDS[table].map(field => [field, rowValue(row[field] ?? null, field)]));
+  if (table === 'groups' && !normalized.cycle_end && typeof normalized.cycle_start === 'string') {
+    const [year, month, day] = normalized.cycle_start.split('-').map(Number);
+    normalized.cycle_end = new Date(Date.UTC(year, month + 10, day)).toISOString().slice(0, 10);
+  }
+  return normalized;
 }
 
 function docId(table: (typeof TABLES)[number], row: Row): string {

@@ -11,7 +11,7 @@ type User = { id: number; role: Role; groupId: number; memberId: number; name: s
 
 export async function migrate(db: any) {
   await db.exec('create table if not exists migrations (name text primary key)');
-  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql', '011_multi_tenant.sql', '012_audit_logs.sql']) {
+  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql', '011_multi_tenant.sql', '012_audit_logs.sql', '013_saving_cycle.sql']) {
     const done = await db.query('select 1 from migrations where name = $1', [name]);
     if (done.rows.length) continue;
     const sql = readFileSync(new URL(`../../db/src/${name}`, import.meta.url), 'utf8');
@@ -90,7 +90,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
   }
   const may = (u: User, a: Action, memberId?: number) => can(u, a, { groupId: u.groupId, memberId });
   const group = (id: number, on = db) =>
-    one('select name, interest_rate r, cycle_start::text s, share_value v, start_shares n from groups where id = $1', [id], on);
+    one('select name, interest_rate r, cycle_start::text s, cycle_end::text e, share_value v, start_shares n from groups where id = $1', [id], on);
   const ensureSuperAdmin = async () => {
     const phone = String(process.env.SUPER_ADMIN_PHONE ?? '').trim();
     const password = process.env.SUPER_ADMIN_PASSWORD;
@@ -195,7 +195,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
 
   // Full shares due each month, and what is owed or fined so far in this cycle.
   const duesOf = async (g: any, memberId: number, groupId: number, on = db) => {
-    const info = cycleInfo(g.s, today());
+    const info = cycleInfo(g.s, today(), g.e);
     const sv = Number(g.v);
     const mem = await one('select joined_on::text j, shares from members where id = $1 and group_id = $2', [memberId, groupId], on);
     const own = Number(mem?.shares ?? 0);
@@ -272,7 +272,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
 
   async function state(u: User) {
     const g = await group(u.groupId);
-    const info = cycleInfo(g.s, today());
+    const info = cycleInfo(g.s, today(), g.e);
     const scope = u.role === 'member' ? 'm.id = $2' : '$2::int > 0';
     const args = [u.groupId, u.memberId];
     const members = await all(`select m.id, m.name, m.phone, u.role,
@@ -365,8 +365,8 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         + (select coalesce(sum(p.amount), 0) from penalty_payments p where p.member_id = m.id)), 0) income
       from members m where m.group_id = $1 ${memberScope}`, dashboardArgs);
     const [year, month] = today().slice(0, 7).split('-').map(Number);
-    const monthKeys = Array.from({ length: 12 }, (_, i) =>
-      new Date(Date.UTC(year, month - 12 + i, 1)).toISOString().slice(0, 7));
+    const monthKeys = Array.from({ length: info.months }, (_, i) =>
+      new Date(Date.UTC(year, month - info.months + i, 1)).toISOString().slice(0, 7));
     const fromDate = `${monthKeys[0]}-01`;
     const scoped = u.role === 'member' ? 'and m.id = $3' : '';
     const chartArgs = u.role === 'member' ? [u.groupId, fromDate, u.memberId] : [u.groupId, fromDate];
@@ -428,7 +428,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       me: { savings: await savingsOf(u.memberId, u.groupId), free: await freeOf(u.memberId, u.groupId) },
       people,
       asks,
-      cycle: { start: g.s, month: info.month, maxMonths: info.maxMonths, nextStart: info.nextStart },
+      cycle: { start: g.s, end: g.e, months: info.months, month: info.month, maxMonths: info.maxMonths, nextStart: info.nextStart },
       group: { name: g.name, shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares },
       dashboard: {
         totals: {
@@ -530,7 +530,31 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     },
     async cycle(u, b) {
       need(u.role === 'manager');
-      await db.query('update groups set cycle_start = $1 where id = $2', [dateText(b.start), u.groupId]);
+      const start = dateText(b.start), end = dateText(b.end);
+      need(end > start, 'End date must be after start date.', 400);
+      await db.transaction(async (tx: any) => {
+        const previous = await one('select cycle_start::text start, cycle_end::text end from groups where id = $1', [u.groupId], tx);
+        const outside = await one(`select date::text date from (
+          select s.paid_on date from savings s join members m on m.id = s.member_id
+            where m.group_id = $1 and s.voided_at is null
+          union all
+          select p.paid_on from penalty_payments p join members m on m.id = p.member_id where m.group_id = $1
+          union all
+          select r.paid_on from repayments r join loans l on l.id = r.loan_id
+            join members m on m.id = l.member_id where m.group_id = $1 and r.voided_at is null
+          union all
+          select d.taken_on from deductions d join members m on m.id = d.member_id where m.group_id = $1
+          union all
+          select b.bought_on from share_buys b join members m on m.id = b.member_id where m.group_id = $1
+        ) payments where date < $2 or date > $3 order by date limit 1`, [u.groupId, start, end], tx);
+        need(!outside, 'Cannot change the saving cycle because recorded payments would fall outside it.', 400);
+        if (previous.start !== start || previous.end !== end) {
+          await tx.query('update groups set cycle_start = $1, cycle_end = $2 where id = $3', [start, end, u.groupId]);
+          await tx.query(`insert into audit_logs (user_id, action, record_type, record_id, old_values, new_values)
+            values ($1, 'change_saving_cycle', 'group', $2, $3, $4)`,
+          [u.id, u.groupId, JSON.stringify({ start: previous.start, end: previous.end }), JSON.stringify({ start, end })]);
+        }
+      });
     },
     async password(u, b) {
       const row = await one('select password_hash h from users where id = $1 and group_id = $2', [u.id, u.groupId]);
@@ -572,7 +596,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     async loans(u, b) {
       need(may(u, 'requestLoan', u.memberId));
       const g = await group(u.groupId);
-      const info = cycleInfo(g.s, today());
+      const info = cycleInfo(g.s, today(), g.e);
       const months = whole(b.months, 60);
       need(months <= info.maxMonths,
         info.maxMonths ? `You can ask up to ${info.maxMonths} months now` : `Loans are closed until ${info.nextStart}`, 400);
@@ -641,7 +665,8 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       await db.transaction(async (tx: any) => {
         const l = await loanOf(u, b.loanId, tx);
         need(l.status === 'reviewed' && may(u, 'approveLoan', l.member_id));
-        const max = cycleInfo((await group(u.groupId, tx)).s, today()).maxMonths;
+        const current = await group(u.groupId, tx);
+        const max = cycleInfo(current.s, today(), current.e).maxMonths;
         need(l.months <= max, `Too long for this month. Most allowed now: ${max} months. Reject it and ask again.`, 400);
         const gs = await all(`select g.member_id from guarantees g join members guarantor on guarantor.id = g.member_id
           where g.loan_id = $1 and guarantor.group_id = $2 and g.status = 'agreed' order by g.member_id`, [l.id, u.groupId], tx);
@@ -804,8 +829,9 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         const value = whole(b.value), startShares = whole(b.startShares, 1000);
         await db.transaction(async (tx: any) => {
           need(!(await one('select 1 from groups limit 1', [], tx)), 'Already set up');
-          const g = await one(`insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
-            values ($1, $2, 'reducing', $3, $4, $5) returning id`, [text(b.group, 'a group name'), rate, start, value, startShares], tx);
+          const g = await one(`insert into groups (name, interest_rate, interest_type, cycle_start, cycle_end, share_value, start_shares)
+            values ($1, $2, 'reducing', $3, $4, $5, $6) returning id`,
+          [text(b.group, 'a group name'), rate, start, addMonths(start, 11), value, startShares], tx);
           await addPerson(tx, g.id, b, 'manager', startShares);
         });
         return send(200, {});
@@ -815,8 +841,9 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         const manager = { name: text(b.name, 'a manager name'), phone: text(b.phone, 'a phone number'), password: b.password };
         hash(manager.password);
         const g = await db.transaction(async (tx: any) => {
-          const created = await one(`insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
-            values ($1, 2, 'reducing', $2, 0, 0) returning id`, [name, today()], tx);
+          const start = today();
+          const created = await one(`insert into groups (name, interest_rate, interest_type, cycle_start, cycle_end, share_value, start_shares)
+            values ($1, 2, 'reducing', $2, $3, 0, 0) returning id`, [name, start, addMonths(start, 11)], tx);
           await addPerson(tx, created.id, manager, 'manager', 0);
           return created;
         });

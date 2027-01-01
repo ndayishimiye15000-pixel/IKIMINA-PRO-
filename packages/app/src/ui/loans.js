@@ -13,7 +13,7 @@ function pageLoans(s) {
       : [el('p', { className: 'empty-state soft' }, icon('guarantee'), t('No guarantee requests yet.'))]),
     el('h2', {}, icon('loanRequest'), 'Ask for a loan'),
     el('p', { className: 'soft' }, t('You need 2 guarantors. Your savings and theirs set your limit. Pick them to see it. Above it, the manager decides. Save every month by the 30th.')),
-    c.month > 0 && el('p', { className: 'soft' }, t('Cycle month {month} of 12', { month: c.month })),
+    c.month > 0 && el('p', { className: 'soft' }, t('Cycle month {month} of {months}', { month: c.month, months: c.months })),
     askForm,
     el('h2', {}, icon('loans'), 'Loans'),
     ...(s.loans.length ? s.loans.map(loanBox) : [el('p', { className: 'empty-state soft' }, icon('loans'), t('No loans yet.'))]),

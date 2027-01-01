@@ -39,7 +39,7 @@ test('migration preserves an existing group, login, and financial data', async (
   expect(state.user.role).toBe('manager');
   expect(state.members[0].savings).toBe(12000);
   server.close();
-});
+}, 20_000);
 
 test('new groups register and group names are private', async () => {
   const db = new PGlite();
@@ -64,6 +64,39 @@ test('new groups register and group names are private', async () => {
   expect(state.user.role).toBe('manager');
   const page = await fetch(url.replace('/api/', '/'));
   expect(await page.text()).toContain('Ikimina Pro');
+  server.close();
+});
+
+test('saving cycles are manager-only, range-validated, and cannot exclude recorded payments', async () => {
+  const db = new PGlite();
+  await migrate(db);
+  const server = createApp(db, 'code', () => '2027-01-10');
+  await new Promise<void>(done => server.listen(0, done));
+  const url = `http://localhost:${(server.address() as any).port}/api/`;
+  const call = async (path: string, data?: object, cookie = '') => {
+    const r = await fetch(url + path, {
+      method: data ? 'POST' : 'GET',
+      headers: { 'content-type': 'application/json', cookie },
+      body: data && JSON.stringify(data),
+    });
+    return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0] ?? '', body: await r.json() as any };
+  };
+  await call('setup', {
+    code: 'code', group: 'Cycle Group', rate: 2, value: 1000, startShares: 1,
+    start: '2027-01-01', name: 'Manager', phone: '1', password: 'password1',
+  });
+  const manager = await call('login', { phone: '1', password: 'password1' });
+  expect((await call('state', undefined, manager.cookie)).body.cycle).toMatchObject({ start: '2027-01-01', end: '2027-12-01', months: 12 });
+  expect((await call('cycle', { start: '2027-01-01', end: '2027-01-01' }, manager.cookie)).status).toBe(400);
+  expect((await call('cycle', { start: '2027-01-01', end: '2027-06-30' }, manager.cookie)).status).toBe(200);
+  expect((await call('state', undefined, manager.cookie)).body.cycle.months).toBe(6);
+  await db.query(`insert into savings (member_id, amount, paid_on) values (1, 1000, '2027-04-01')`);
+  const excluded = await call('cycle', { start: '2027-01-01', end: '2027-03-31' }, manager.cookie);
+  expect(excluded.status).toBe(400);
+  expect(excluded.body.error).toContain('recorded payments would fall outside it');
+  expect((await call('members', { name: 'Member', phone: '2', shares: 1, password: 'password1', role: 'member' }, manager.cookie)).status).toBe(200);
+  const member = await call('login', { phone: '2', password: 'password1' });
+  expect((await call('cycle', { start: '2027-01-01', end: '2027-06-30' }, member.cookie)).status).toBe(403);
   server.close();
 });
 

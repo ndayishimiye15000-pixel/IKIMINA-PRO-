@@ -17,14 +17,21 @@ export function addMonths(date: string, months: number): string {
   return `${year}-${pad(month + 1)}-${pad(Math.min(d, last))}`;
 }
 
-/** Ikimina runs in 12-month cycles. Month 1 may ask up to 11 months, month 11 only 1, month 12 none. */
-export function cycleInfo(cycleStart: string, today: string) {
+/** Count calendar months inclusively, so Jan through Dec is a 12-month cycle. */
+export function cycleMonths(cycleStart: string, cycleEnd = addMonths(cycleStart, 11)): number {
+  return monthIndex(cycleEnd) - monthIndex(cycleStart) + 1;
+}
+
+/** Loan terms stop at the end of each configured saving cycle. */
+export function cycleInfo(cycleStart: string, today: string, cycleEnd = addMonths(cycleStart, 11)) {
+  const months = cycleMonths(cycleStart, cycleEnd);
   const diff = monthIndex(today) - monthIndex(cycleStart);
-  if (diff < 0) return { started: false, month: 0, maxMonths: 0, thisStart: cycleStart.slice(0, 8) + '01', nextStart: cycleStart.slice(0, 8) + '01' };
-  const month = (diff % 12) + 1;
-  const thisStart = addMonths(cycleStart, 12 * Math.floor(diff / 12)).slice(0, 8) + '01';
-  const nextStart = addMonths(cycleStart, 12 * (Math.floor(diff / 12) + 1)).slice(0, 8) + '01';
-  return { started: true, month, maxMonths: 12 - month, thisStart, nextStart };
+  if (diff < 0) return { started: false, month: 0, months, maxMonths: 0, thisStart: cycleStart.slice(0, 8) + '01', nextStart: cycleStart.slice(0, 8) + '01' };
+  const cycle = Math.floor(diff / months);
+  const month = (diff % months) + 1;
+  const thisStart = addMonths(cycleStart, months * cycle).slice(0, 8) + '01';
+  const nextStart = addMonths(cycleStart, months * (cycle + 1)).slice(0, 8) + '01';
+  return { started: true, month, months, maxMonths: months - month, thisStart, nextStart };
 }
 
 /**

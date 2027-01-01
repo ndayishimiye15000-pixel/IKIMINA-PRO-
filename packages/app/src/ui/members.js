@@ -33,8 +33,8 @@ function memberForm(s) {
   f.insertBefore(planNote, f.lastChild);
   f.elements.shares.oninput = () => {
     const n = Number(f.elements.shares.value);
-    planNote.textContent = n > 0 ? t('Saves {monthly} every month, {yearly} in 12 months.', {
-      monthly: rwf(n * s.group.shareValue), yearly: rwf(n * s.group.shareValue * 12),
+    planNote.textContent = n > 0 ? t('Saves {monthly} every month, {yearly} in {months} months.', {
+      monthly: rwf(n * s.group.shareValue), yearly: rwf(n * s.group.shareValue * s.cycle.months), months: s.cycle.months,
     }) : '';
   };
   if (u.role === 'manager') {
@@ -52,7 +52,7 @@ function pageMembers(s) {
   ];
   if (u.role === 'manager' || u.role === 'treasurer') {
     parts.push(    el('h2', {}, icon('memberAdd'), 'Record a member'),
-      el('p', { className: 'soft' }, 'Each person chooses their own shares and saves the same amount every month for 12 months. The first month is saved now.'),
+      el('p', { className: 'soft' }, t('Each person chooses their own shares and saves the same amount every month for {months} months. The first month is saved now.', { months: s.cycle.months })),
       memberForm(s));
   }
   return parts;
