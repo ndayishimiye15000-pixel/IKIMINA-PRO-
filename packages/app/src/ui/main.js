@@ -174,7 +174,7 @@ function draw() {
     el('header', { className: 'page-heading' },
       el('div', {}, el('h1', {}, page.label(u)),
         page.id === 'dashboard' && el('p', { className: 'soft' }, t('Welcome, {name}', { name: u.name })))),
-    ...page.render(S));
+    ...page.render(S).filter(Boolean));
 }
 async function load() {
   if (S?.user || (!S && here() === 'dashboard')) app.replaceChildren(
