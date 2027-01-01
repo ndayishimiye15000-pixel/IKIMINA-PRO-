@@ -42,6 +42,77 @@ function pageSettings(s) {
     parts.push(el('h2', {}, icon('shareValue'), 'Share'), sf, el('h2', {}, icon('cycleStart'), 'Saving cycle'),
       el('p', { className: 'soft' }, t('Choose the start and end dates for the saving cycle.')), cf);
   }
+  if (s.user.role === 'manager') {
+    const expenseForm = form('expense', [
+      ['date', 'Expense date', 'date'],
+      ['amount', 'Expense amount (RWF)', 'number'],
+      ['description', 'Expense description'],
+    ], 'Record expense');
+    const today = new Date().toISOString().slice(0, 10);
+    expenseForm.elements.date.value = today < s.cycle.start ? s.cycle.start : today > s.cycle.end ? s.cycle.end : today;
+    expenseForm.elements.date.min = s.cycle.start;
+    expenseForm.elements.date.max = s.cycle.end;
+    parts.push(el('h2', {}, icon('profit'), 'Cycle expenses'),
+      el('p', { className: 'soft' }, t('Record expenses paid by the group. They reduce the profit shared at cycle close.')),
+      expenseForm);
+  }
+  if (s.settlement && !s.settlement.closed) {
+    const settlementRows = s.settlement.payouts.map(p => el('div', { className: 'transaction-row', role: 'row' },
+      el('span', { role: 'cell', 'data-label': t('Member') }, rawText(p.member)),
+      el('span', { role: 'cell', 'data-label': t('Shares') }, dashboardNumber(p.shares)),
+      el('span', { role: 'cell', 'data-label': t('Savings') }, rwf(p.savings)),
+      el('span', { role: 'cell', 'data-label': t('Profit') }, rwf(p.profit)),
+      el('span', { role: 'cell', 'data-label': t('Deductions') }, rwf(p.deductions)),
+      el('span', { role: 'cell', 'data-label': t('Cash adjustment') }, rwf(p.cashReduction)),
+      el('strong', { role: 'cell', 'data-label': t('Amount to receive') }, rwf(p.amount)),
+      p.remainingDebt > 0 && el('span', { role: 'cell', 'data-label': t('Remaining debt') }, rwf(p.remainingDebt))));
+    const preview = el('section', { className: 'box' },
+      el('h2', {}, icon('paid'), 'End-of-cycle share-out preview'),
+      el('p', { className: 'soft' }, t('Cycle: {start} to {end}', { start: formatDate(s.settlement.start), end: formatDate(s.settlement.end) })),
+      el('p', {}, t('Cash available: {amount}', { amount: rwf(s.settlement.cashAvailable) })),
+      el('p', {}, t('Profit after expenses: {amount}', { amount: rwf(s.settlement.totalProfit) })),
+      el('p', {}, t('Total to receive: {amount}', { amount: rwf(s.settlement.totalPayout) })),
+      el('p', {}, t('Cash difference: {amount}', { amount: rwf(s.settlement.cashDifference) })),
+      el('p', {}, t('Rounding difference: {amount}', { amount: rwf(s.settlement.roundingDifference) })),
+      s.settlement.cashShortfall > 0 && el('p', { className: 'err' }, t('Cash shortfall, allocated proportionally: {amount}', { amount: rwf(s.settlement.cashShortfall) })),
+      s.settlement.unallocatedProfit !== 0 && el('p', { className: 'soft' }, t('Profit not allocated because no member paid shares: {amount}', { amount: rwf(s.settlement.unallocatedProfit) })),
+      el('div', { className: 'transaction-table', role: 'table', ariaLabel: t('End-of-cycle payout preview') },
+        el('div', { className: 'transaction-row transaction-head', role: 'row' },
+          ...['Member', 'Shares', 'Savings', 'Profit', 'Deductions', 'Cash adjustment', 'Amount to receive', 'Remaining debt'].map(label =>
+            el('span', { role: 'columnheader', 'data-label': t(label) }, t(label)))),
+        ...settlementRows),
+      el('button', {
+        iconName: 'paid',
+        onclick: async () => {
+          if (!confirm(t('Close this cycle and record these payouts?'))) return;
+          await post('cycle/close', {});
+        },
+      }, 'Confirm and close cycle'));
+    parts.push(preview);
+  }
+  if (s.user.role === 'manager' && s.expenses.length) {
+    parts.push(el('h3', {}, t('Recorded expenses')),
+      ...s.expenses.map(expense => el('div', { className: 'box' },
+        el('strong', {}, rawText(expense.description)),
+        el('span', { className: 'soft' }, ` · ${formatDate(expense.date)}`),
+        el('div', {}, rwf(expense.amount)))));
+  }
+  if (s.settlements.length) {
+    parts.push(el('h2', {}, icon('paid'), 'Cycle payout history'),
+      ...s.settlements.map(settlement => el('section', { className: 'box' },
+        el('h3', {}, t('Cycle: {start} to {end}', { start: formatDate(settlement.start), end: formatDate(settlement.end) })),
+        el('p', { className: 'soft' }, t('Closed: {date}', { date: formatDate(settlement.closedAt) })),
+        el('p', {}, t('Cash available: {amount}', { amount: rwf(settlement.cashAvailable) })),
+        el('p', {}, t('Profit after expenses: {amount}', { amount: rwf(settlement.totalProfit) })),
+        el('p', {}, t('Total paid: {amount}', { amount: rwf(settlement.totalPayout) })),
+        el('p', {}, t('Cash difference: {amount}', { amount: rwf(settlement.cashDifference) })),
+        el('p', {}, t('Rounding difference: {amount}', { amount: rwf(settlement.roundingDifference) })),
+        settlement.cashShortfall > 0 && el('p', {}, t('Cash shortfall, allocated proportionally: {amount}', { amount: rwf(settlement.cashShortfall) })),
+        ...settlement.payouts.map(p => el('p', {},
+          `${p.member}: ${t('Shares')} ${dashboardNumber(p.shares)} · ${t('Savings')} ${rwf(p.savings)} · ${t('Profit')} ${rwf(p.profit)} · ${t('Deductions')} ${rwf(p.deductions)} · ${t('Amount to receive')} ${rwf(p.amount)}`,
+          ` · ${t('Cash adjustment')} ${rwf(p.cashReduction)}`,
+          p.remainingDebt > 0 ? ` · ${t('Remaining debt')} ${rwf(p.remainingDebt)}` : '')))));
+  }
   const guarantors = el('input', {
     type: 'checkbox',
     role: 'switch',

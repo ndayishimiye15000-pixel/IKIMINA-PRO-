@@ -25,13 +25,16 @@ const TABLES = [
   'penalty_payments',
   'share_buys',
   'share_changes',
+  'expenses',
+  'cycle_settlements',
+  'cycle_settlement_payouts',
 ] as const;
 
 const FIELDS: Record<(typeof TABLES)[number], string[]> = {
   groups: ['id', 'name', 'interest_rate', 'interest_type', 'cycle_start', 'cycle_end', 'share_value', 'start_shares', 'loans_need_guarantors'],
   members: ['id', 'group_id', 'name', 'phone', 'joined_on', 'shares'],
   users: ['id', 'group_id', 'member_id', 'phone', 'password_hash', 'role'],
-  savings: ['id', 'member_id', 'amount', 'paid_on', 'voided_at', 'void_reason'],
+  savings: ['id', 'member_id', 'amount', 'paid_shares', 'paid_on', 'voided_at', 'void_reason'],
   loans: [
     'id', 'member_id', 'amount', 'interest_rate', 'interest_type', 'months', 'status',
     'reviewed_by', 'approved_by', 'start_date', 'over_limit', 'limit_amount', 'limit_reason',
@@ -44,14 +47,25 @@ const FIELDS: Record<(typeof TABLES)[number], string[]> = {
   guarantees: ['loan_id', 'member_id', 'status', 'decided_on'],
   pledges: ['loan_id', 'member_id', 'role', 'amount'],
   deductions: ['id', 'loan_id', 'member_id', 'amount', 'taken_on'],
-  penalty_payments: ['id', 'member_id', 'amount', 'paid_on'],
+  penalty_payments: ['id', 'member_id', 'amount', 'paid_on', 'source'],
   share_buys: ['id', 'member_id', 'shares', 'bought_on'],
   share_changes: ['id', 'member_id', 'shares', 'from_month'],
+  expenses: ['id', 'group_id', 'amount', 'description', 'spent_on', 'recorded_by'],
+  cycle_settlements: [
+    'id', 'group_id', 'cycle_start', 'cycle_end', 'closed_at', 'closed_by', 'cash_available',
+    'total_savings', 'total_profit', 'total_deductions', 'total_payout', 'cash_difference',
+    'rounding_difference', 'cash_shortfall', 'unallocated_profit',
+  ],
+  cycle_settlement_payouts: [
+    'id', 'settlement_id', 'member_id', 'paid_shares', 'savings', 'profit', 'deductions',
+    'loan_deduction', 'penalty_deduction', 'amount', 'remaining_debt', 'cash_reduction',
+  ],
 };
 
 const SEQUENCED_TABLES = [
   'groups', 'members', 'users', 'savings', 'loans', 'charges', 'repayments',
-  'deductions', 'penalty_payments', 'share_buys', 'share_changes',
+  'deductions', 'penalty_payments', 'share_buys', 'share_changes', 'expenses',
+  'cycle_settlements', 'cycle_settlement_payouts',
 ] as const;
 
 const COMPOSITE_KEYS: Partial<Record<(typeof TABLES)[number], string[]>> = {
@@ -61,6 +75,7 @@ const COMPOSITE_KEYS: Partial<Record<(typeof TABLES)[number], string[]>> = {
 
 const dateFields = new Set([
   'cycle_start', 'cycle_end', 'joined_on', 'paid_on', 'start_date', 'taken_on', 'decided_on', 'bought_on',
+  'spent_on',
 ]);
 const metadataRef = 'system/storage';
 const maxTransactionChanges = 400;

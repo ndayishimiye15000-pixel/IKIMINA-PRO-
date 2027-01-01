@@ -32,7 +32,15 @@ SQL database into Firestore if Firestore has not been initialized. Source SQL
 rows remain in place. Firestore collections are named after the SQL tables; the
 importer copies groups, members, users, savings, loans, repayments, charges,
 guarantees, pledges, deductions, penalty payments, share purchases, and share
-changes.
+changes, expenses, cycle settlements, and member payout records.
+
+After the configured cycle end date, the manager can preview the share-out in
+Settings and confirm it once. The preview distributes collected loan interest
+and paid penalties, less recorded expenses, by shares actually paid. Unpaid
+loans and penalties are deducted from each member's amount; any remaining debt,
+cash shortfall, cash difference, and rounding difference are retained in the
+settlement history. Expense and settlement records are kept in Firestore and
+cannot be deleted through the app.
 
 The current SQL handlers run against an in-memory PGlite cache to preserve the
 existing transaction and finance behavior. SQL transactions are committed to
