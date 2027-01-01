@@ -196,6 +196,7 @@ test("loan guarantor setting preserves requests, removes the savings cap, and li
     expect((await call('group/loan-guarantors', { enabled: false }, borrower, 'PUT')).status).toBe(403);
     expect((await call('group/loan-guarantors', { enabled: 'false' }, manager, 'PUT')).status).toBe(400);
     expect((await call('group/loan-guarantors', { enabled: false }, manager, 'PUT')).status).toBe(200);
+    expect((await call('state', undefined, manager)).body.group.loansNeedGuarantors).toBe(false);
 
     expect((await call('limit', { g1: 4, g2: 5 }, borrower)).body.limit).toBeNull();
     expect((await call('loans', { amount: 1500, months: 1 }, borrower)).status).toBe(200);
@@ -219,6 +220,7 @@ test("loan guarantor setting preserves requests, removes the savings cap, and li
     expect((await db.query('select status from loans where id = 2')).rows[0].status).toBe('reviewed');
 
     expect((await call('group/loan-guarantors', { enabled: true }, manager, 'PUT')).status).toBe(200);
+    expect((await call('state', undefined, manager)).body.group.loansNeedGuarantors).toBe(true);
     expect((await call('loans', { amount: 500, months: 1 }, borrower)).status).toBe(400);
     expect((await call('loans', { amount: 500, months: 1, g1: 4, g2: 5 }, borrower)).status).toBe(200);
     expect(Number((await db.query('select count(*) c from guarantees where loan_id = 3')).rows[0].c)).toBe(2);

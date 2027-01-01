@@ -56,47 +56,60 @@ function pageSettings(s) {
       el('p', { className: 'soft' }, t('Record expenses paid by the group. They reduce the profit shared at cycle close.')),
       expenseForm);
   }
-  if (s.settlement && !s.settlement.closed) {
-    const settlementRows = s.settlement.payouts.map(p => el('div', { className: 'transaction-row', role: 'row' },
-      el('span', { role: 'cell', 'data-label': t('Member') }, rawText(p.member)),
-      el('span', { role: 'cell', 'data-label': t('Shares') }, dashboardNumber(p.shares)),
-      el('span', { role: 'cell', 'data-label': t('Share %') }, `${p.sharePercent.toFixed(2)}%`),
-      el('span', { role: 'cell', 'data-label': t('Savings') }, rwf(p.savings)),
-      el('span', { role: 'cell', 'data-label': t('Gross profit') }, rwf(p.grossProfit)),
-      el('span', { role: 'cell', 'data-label': t('Charge') }, rwf(p.charge)),
-      el('span', { role: 'cell', 'data-label': t('Net profit') }, rwf(p.netProfit)),
-      el('span', { role: 'cell', 'data-label': t('Role reward') }, rwf(p.roleReward)),
-      el('span', { role: 'cell', 'data-label': t('Deductions') }, rwf(p.deductions)),
-      el('span', { role: 'cell', 'data-label': t('Cash adjustment') }, rwf(p.cashReduction)),
-      el('strong', { role: 'cell', 'data-label': t('Amount to receive') }, rwf(p.amount)),
-      p.remainingDebt > 0 && el('span', { role: 'cell', 'data-label': t('Remaining debt') }, rwf(p.remainingDebt))));
-    const preview = el('section', { className: 'box' },
-      el('h2', {}, icon('paid'), 'End-of-cycle share-out preview'),
-      el('p', { className: 'soft' }, t('Cycle: {start} to {end}', { start: formatDate(s.settlement.start), end: formatDate(s.settlement.end) })),
-      el('p', {}, t('Cash available after subscription: {amount}', { amount: rwf(s.settlement.cashAvailable) })),
-      el('p', {}, t('Profit after expenses: {amount}', { amount: rwf(s.settlement.totalProfit) })),
-      el('p', {}, s.settlement.profitCharges.map(charge => `${t(charge.name)}: ${rwf(charge.amount)}`).join(' · ')),
-      el('p', {}, t('Total profit charges: {amount}', { amount: rwf(s.settlement.requiredProfitCharges) })),
-      s.settlement.canClose && el('p', {}, t('Net profit after charges: {amount}', { amount: rwf(s.settlement.netProfit) })),
-      s.settlement.chargeWarning && el('p', { className: 'err' }, t(s.settlement.chargeWarning)),
-      s.settlement.canClose && el('p', {}, t('Total to receive: {amount}', { amount: rwf(s.settlement.totalPayout) })),
-      el('p', {}, t('Cash difference: {amount}', { amount: rwf(s.settlement.cashDifference) })),
-      el('p', {}, t('Rounding difference: {amount}', { amount: rwf(s.settlement.roundingDifference) })),
-      s.settlement.cashShortfall > 0 && el('p', { className: 'err' }, t('Cash shortfall, allocated proportionally: {amount}', { amount: rwf(s.settlement.cashShortfall) })),
-      s.settlement.unallocatedProfit !== 0 && el('p', { className: 'soft' }, t('Profit not allocated because no member paid shares: {amount}', { amount: rwf(s.settlement.unallocatedProfit) })),
-      s.settlement.canClose && el('div', { className: 'transaction-table', role: 'table', ariaLabel: t('End-of-cycle payout preview') },
-        el('div', { className: 'transaction-row transaction-head', role: 'row' },
-          ...['Member', 'Shares', 'Share %', 'Gross profit', 'Charge', 'Net profit', 'Role reward', 'Savings', 'Deductions', 'Cash adjustment', 'Amount to receive', 'Remaining debt'].map(label =>
-            el('span', { role: 'columnheader', 'data-label': t(label) }, t(label)))),
-        ...settlementRows),
-      s.settlement.canClose && el('button', {
-        iconName: 'paid',
-        onclick: async () => {
-          if (!confirm(t('Close this cycle and record these payouts?'))) return;
-          await post('cycle/close', {});
-        },
-      }, 'Confirm and close cycle'));
-    parts.push(preview);
+  if (s.user.role === 'manager') {
+    const settlement = s.settlement && !s.settlement.closed ? s.settlement : null;
+    const closeout = [el('h2', {}, icon('paid'), 'Cycle close-out')];
+    if (settlement) {
+      const settlementRows = settlement.payouts.map(p => el('div', { className: 'transaction-row', role: 'row' },
+        el('span', { role: 'cell', 'data-label': t('Member') }, rawText(p.member)),
+        el('span', { role: 'cell', 'data-label': t('Shares') }, dashboardNumber(p.shares)),
+        el('span', { role: 'cell', 'data-label': t('Share %') }, `${p.sharePercent.toFixed(2)}%`),
+        el('span', { role: 'cell', 'data-label': t('Savings') }, rwf(p.savings)),
+        el('span', { role: 'cell', 'data-label': t('Gross profit') }, rwf(p.grossProfit)),
+        el('span', { role: 'cell', 'data-label': t('Charge') }, rwf(p.charge)),
+        el('span', { role: 'cell', 'data-label': t('Net profit') }, rwf(p.netProfit)),
+        el('span', { role: 'cell', 'data-label': t('Role reward') }, rwf(p.roleReward)),
+        el('span', { role: 'cell', 'data-label': t('Deductions') }, rwf(p.deductions)),
+        el('span', { role: 'cell', 'data-label': t('Cash adjustment') }, rwf(p.cashReduction)),
+        el('strong', { role: 'cell', 'data-label': t('Amount to receive') }, rwf(p.amount)),
+        p.remainingDebt > 0 && el('span', { role: 'cell', 'data-label': t('Remaining debt') }, rwf(p.remainingDebt))));
+      const preview = el('div', {},
+        el('h2', {}, icon('paid'), 'End-of-cycle share-out preview'),
+        el('p', { className: 'soft' }, t('Cycle: {start} to {end}', { start: formatDate(settlement.start), end: formatDate(settlement.end) })),
+        el('p', {}, t('Cash available after subscription: {amount}', { amount: rwf(settlement.cashAvailable) })),
+        el('p', {}, t('Profit after expenses: {amount}', { amount: rwf(settlement.totalProfit) })),
+        el('p', {}, settlement.profitCharges.map(charge => `${t(charge.name)}: ${rwf(charge.amount)}`).join(' · ')),
+        el('p', {}, t('Total profit charges: {amount}', { amount: rwf(settlement.requiredProfitCharges) })),
+        settlement.canClose && el('p', {}, t('Net profit after charges: {amount}', { amount: rwf(settlement.netProfit) })),
+        settlement.chargeWarning && el('p', { className: 'err' }, t(settlement.chargeWarning)),
+        settlement.canClose && el('p', {}, t('Total to receive: {amount}', { amount: rwf(settlement.totalPayout) })),
+        el('p', {}, t('Cash difference: {amount}', { amount: rwf(settlement.cashDifference) })),
+        el('p', {}, t('Rounding difference: {amount}', { amount: rwf(settlement.roundingDifference) })),
+        settlement.cashShortfall > 0 && el('p', { className: 'err' }, t('Cash shortfall, allocated proportionally: {amount}', { amount: rwf(settlement.cashShortfall) })),
+        settlement.unallocatedProfit !== 0 && el('p', { className: 'soft' }, t('Profit not allocated because no member paid shares: {amount}', { amount: rwf(settlement.unallocatedProfit) })),
+        settlement.canClose && el('div', { className: 'transaction-table', role: 'table', ariaLabel: t('End-of-cycle payout preview') },
+          el('div', { className: 'transaction-row transaction-head', role: 'row' },
+            ...['Member', 'Shares', 'Share %', 'Gross profit', 'Charge', 'Net profit', 'Role reward', 'Savings', 'Deductions', 'Cash adjustment', 'Amount to receive', 'Remaining debt'].map(label =>
+              el('span', { role: 'columnheader', 'data-label': t(label) }, t(label)))),
+          ...settlementRows));
+      closeout.push(preview);
+    } else if (s.settlement?.closed) {
+      closeout.push(el('p', { className: 'soft' }, t('This cycle has already been closed.')));
+    } else {
+      const nextOpen = new Date(`${s.cycle.end}T00:00:00Z`);
+      nextOpen.setUTCDate(nextOpen.getUTCDate() + 1);
+      closeout.push(el('p', { className: 'soft' },
+        t('Cycle close-out opens on {date}', { date: formatDate(nextOpen.toISOString().slice(0, 10)) })));
+    }
+    closeout.push(el('button', {
+      iconName: 'paid',
+      disabled: !settlement || !settlement.canClose,
+      onclick: async () => {
+        if (!confirm(t('Close this cycle and record these payouts?'))) return;
+        await post('cycle/close', {});
+      },
+    }, 'Confirm and close cycle'));
+    parts.push(el('section', { className: 'box' }, ...closeout));
   }
   if (s.user.role === 'manager' && s.expenses.length) {
     parts.push(el('h3', {}, t('Recorded expenses')),
@@ -142,8 +155,8 @@ function pageSettings(s) {
     };
   }
   parts.push(el('h2', {}, icon('guarantee'), 'Loans need guarantors'),
-    el('label', {}, t('Loans need guarantors'), guarantors),
-    s.user.role !== 'manager' && el('p', { className: 'soft' }, t('Only the group manager can change this setting.')));
+    el('label', {}, t('Loans need guarantors'), guarantors));
+  if (s.user.role !== 'manager') parts.push(el('p', { className: 'soft' }, t('Only the group manager can change this setting.')));
   parts.push(el('h2', {}, icon('password'), 'Change password'),
     form('password', [['old', 'Old password', 'password'], ['password', 'New password (8+)', 'password']], 'Change password'));
   if (s.user.role === 'manager') {
