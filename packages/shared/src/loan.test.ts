@@ -12,6 +12,14 @@ test('loan months shrink through the cycle', () => {
   expect(cycleInfo('2026-03-01', '2026-02-01').maxMonths).toBe(0);
 });
 
+test('cycle length follows inclusive calendar months', () => {
+  expect(cycleInfo('2027-01-01', '2027-01-15', '2027-12-31')).toMatchObject({ months: 12, month: 1, maxMonths: 11 });
+  expect(cycleInfo('2027-01-01', '2027-11-15', '2027-12-31')).toMatchObject({ months: 12, month: 11, maxMonths: 1 });
+  expect(cycleInfo('2027-01-01', '2027-12-15', '2027-12-31')).toMatchObject({ months: 12, month: 12, maxMonths: 0 });
+  expect(cycleInfo('2027-01-01', '2027-05-15', '2027-06-30')).toMatchObject({ months: 6, month: 5, maxMonths: 1 });
+  expect(cycleInfo('2027-01-01', '2027-07-15', '2027-06-30')).toMatchObject({ months: 6, month: 1, maxMonths: 5 });
+});
+
 test('adding months cuts to month end', () => {
   expect(addMonths('2026-01-31', 1)).toBe('2026-02-28');
   expect(addMonths('2026-11-15', 3)).toBe('2027-02-15');

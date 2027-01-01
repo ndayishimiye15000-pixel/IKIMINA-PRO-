@@ -75,21 +75,25 @@ test('imports existing SQL rows and persists later transactions to Firestore', a
   const legacy = new PGlite();
   await migrate(legacy);
   await legacy.query(
-    `insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
-     values ('Savings group', 2, 'reducing', '2026-03-01', 1000, 1)`,
+    `insert into groups (name, interest_rate, interest_type, cycle_start, cycle_end, share_value, start_shares)
+     values ('Savings group', 2, 'reducing', '2026-03-01', '2027-02-01', 1000, 1)`,
   );
 
   const engine = new PGlite();
   await migrate(engine);
   const store = new MemoryFirestore();
-  const db = await initializeFirestoreStorage(store as unknown as Firestore, engine, legacy);
+  const db = await initializeFirestoreStorage(store as unknown as Firestore, engine, async () => ({
+    db: legacy,
+    close: async () => {},
+  }));
 
   expect((await db.query('select name from groups')).rows[0].name).toBe('Savings group');
   expect(store.read('groups/1')?.name).toBe('Savings group');
+  expect(store.read('groups/1')?.cycle_end).toBe('2027-02-01');
 
   const inserted = await db.query(
-    `insert into groups (name, interest_rate, interest_type, cycle_start, share_value, start_shares)
-     values ('Second group', 1, 'reducing', '2026-03-01', 500, 2) returning id`,
+    `insert into groups (name, interest_rate, interest_type, cycle_start, cycle_end, share_value, start_shares)
+     values ('Second group', 1, 'reducing', '2026-03-01', '2027-02-01', 500, 2) returning id`,
   );
   expect(inserted.rows[0].id).toBe(2);
   expect(store.read('groups/2')?.name).toBe('Second group');

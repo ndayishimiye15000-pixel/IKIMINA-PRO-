@@ -73,10 +73,11 @@ function chartSvg(title, values, mode) {
   return svg;
 }
 
-function dashboardChart(title, datasets, series, mode, iconName, description = '') {
-  const periods = [3, 6, 12];
+function dashboardChart(title, datasets, series, mode, iconName, maxMonths, description = '') {
+  const periods = [...new Set([3, 6, maxMonths].filter(period => period <= maxMonths))];
+  const selectedPeriod = Math.min(6, maxMonths);
   const select = el('select', { className: 'chart-period', ariaLabel: t('Chart period') },
-    ...periods.map(period => el('option', { value: String(period), selected: period === 6 }, t('Last {count} months', { count: period }))));
+    ...periods.map(period => el('option', { value: String(period), selected: period === selectedPeriod }, t('Last {count} months', { count: period }))));
   const plot = el('div', { className: 'chart-plot' });
   const drawChart = () => {
     const count = Number(select.value);
@@ -195,9 +196,9 @@ function pageDashboard(s) {
     greeting(s),
     el('section', { className: 'dashboard-metrics' }, ...metrics),
     el('section', { className: 'dashboard-charts' },
-      dashboardChart('Savings trend', savingsData, [], 'line', 'savingsHistory'),
-      dashboardChart('Loans issued vs repaid', loanData, ['Loans issued', 'Repayments'], 'bar', 'loans'),
-      dashboardChart('Income', incomeData, [], 'bar', 'profit', 'Loan interest and paid penalties')),
+      dashboardChart('Savings trend', savingsData, [], 'line', 'savingsHistory', s.cycle.months),
+      dashboardChart('Loans issued vs repaid', loanData, ['Loans issued', 'Repayments'], 'bar', 'loans', s.cycle.months),
+      dashboardChart('Income', incomeData, [], 'bar', 'profit', s.cycle.months, 'Loan interest and paid penalties')),
     recentTransactions(s),
   ];
 }

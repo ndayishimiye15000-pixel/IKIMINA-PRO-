@@ -75,7 +75,7 @@ const FIELD_ICONS = {
   repay: { amount: 'repayment' }, charge: { amount: 'charge', reason: 'charge' },
   password: { old: 'password', password: 'password' },
   'reset-password': { phone: 'phone', password: 'resetPassword' },
-  cycle: { start: 'cycleStart' }, shares: { value: 'shareValue' },
+  cycle: { start: 'cycleStart', end: 'cycleStart' }, shares: { value: 'shareValue' },
 };
 
 function icon(name, extraClass = '') {
