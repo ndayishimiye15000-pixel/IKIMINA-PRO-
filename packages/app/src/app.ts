@@ -771,6 +771,25 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     const settlement = u.role === 'manager' && today() > g.e
       ? await cycleSettlement(u.groupId)
       : null;
+    let managerStats;
+    if (u.role === 'manager') {
+      const r = await one(`select
+        (select coalesce(sum(p.amount), 0) from penalty_payments p
+          join members m on m.id = p.member_id
+          where m.group_id = $1 and p.paid_on between $2 and $3) penalties,
+        (select coalesce(sum(r.interest), 0) from repayments r
+          join loans l on l.id = r.loan_id join members m on m.id = l.member_id
+          where m.group_id = $1 and r.voided_at is null
+            and r.paid_on between $2 and $3) interest,
+        (select coalesce(sum(amount), 0) from expenses
+          where group_id = $1 and spent_on between $2 and $3) expenses`,
+        [u.groupId, g.s, g.e]);
+      managerStats = {
+        penaltiesCollected: Number(r.penalties),
+        penaltiesOwed: members.reduce((sum, m) => sum + (m.dues?.penalty ?? 0), 0),
+        profit: Number(r.interest) + Number(r.penalties) - Number(r.expenses),
+      };
+    }
     return {
       user: u,
       me: { savings: await savingsOf(u.memberId, u.groupId), free: await freeOf(u.memberId, u.groupId) },
@@ -783,6 +802,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       group: { name: g.name, shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares,
         loansNeedGuarantors: g.loansNeedGuarantors },
       dashboard: {
+        manager: managerStats,
         totals: {
           savings: Number(summary.total_savings),
           shares: toShares(Number(summary.total_savings), sv).shares,
