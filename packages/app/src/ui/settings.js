@@ -42,6 +42,26 @@ function pageSettings(s) {
     parts.push(el('h2', {}, icon('shareValue'), 'Share'), sf, el('h2', {}, icon('cycleStart'), 'Saving cycle'),
       el('p', { className: 'soft' }, t('Choose the start and end dates for the saving cycle.')), cf);
   }
+  const guarantors = el('input', {
+    type: 'checkbox',
+    role: 'switch',
+    checked: s.group.loansNeedGuarantors,
+    disabled: s.user.role !== 'manager',
+    ariaLabel: t('Loans need guarantors'),
+  });
+  if (s.user.role === 'manager') {
+    guarantors.onchange = async () => {
+      const previous = !guarantors.checked;
+      guarantors.disabled = true;
+      const out = await put('group/loan-guarantors', { enabled: guarantors.checked });
+      if (!out) guarantors.checked = previous;
+      else s.group.loansNeedGuarantors = out.loansNeedGuarantors;
+      guarantors.disabled = false;
+    };
+  }
+  parts.push(el('h2', {}, icon('guarantee'), 'Loans need guarantors'),
+    el('label', {}, t('Loans need guarantors'), guarantors),
+    s.user.role !== 'manager' && el('p', { className: 'soft' }, t('Only the group manager can change this setting.')));
   parts.push(el('h2', {}, icon('password'), 'Change password'),
     form('password', [['old', 'Old password', 'password'], ['password', 'New password (8+)', 'password']], 'Change password'));
   if (s.user.role === 'manager') {

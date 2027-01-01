@@ -11,7 +11,7 @@ type User = { id: number; role: Role; groupId: number; memberId: number; name: s
 
 export async function migrate(db: any) {
   await db.exec('create table if not exists migrations (name text primary key)');
-  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql', '011_multi_tenant.sql', '012_audit_logs.sql', '013_saving_cycle.sql']) {
+  for (const name of ['001_init.sql', '002_users.sql', '003_loan_flow.sql', '004_cycles.sql', '005_guarantees.sql', '006_limits.sql', '007_shares.sql', '008_share_buys.sql', '009_member_shares.sql', '010_share_changes.sql', '011_multi_tenant.sql', '012_audit_logs.sql', '013_saving_cycle.sql', '014_loan_guarantors_setting.sql', '015_loan_review_process.sql']) {
     const done = await db.query('select 1 from migrations where name = $1', [name]);
     if (done.rows.length) continue;
     const sql = readFileSync(new URL(`../../db/src/${name}`, import.meta.url), 'utf8');
@@ -88,9 +88,10 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     }
     return u;
   }
-  const may = (u: User, a: Action, memberId?: number) => can(u, a, { groupId: u.groupId, memberId });
+  const may = (u: User, a: Action, memberId?: number, memberRole?: Role) =>
+    can(u, a, { groupId: u.groupId, memberId, memberRole });
   const group = (id: number, on = db) =>
-    one('select name, interest_rate r, cycle_start::text s, cycle_end::text e, share_value v, start_shares n from groups where id = $1', [id], on);
+    one('select name, interest_rate r, cycle_start::text s, cycle_end::text e, share_value v, start_shares n, loans_need_guarantors as "loansNeedGuarantors" from groups where id = $1', [id], on);
   const ensureSuperAdmin = async () => {
     const phone = String(process.env.SUPER_ADMIN_PHONE ?? '').trim();
     const password = process.env.SUPER_ADMIN_PASSWORD;
@@ -107,11 +108,13 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     need(p, 'Member not found', 404);
     return p as { id: number; role: Role };
   };
-  // Nobody checks or records their own money, except the manager approving.
+  // Staff cannot record money or handle their own loan requests.
   const mayRecord = (u: User, p: { id: number; role: Role }) =>
     p.id !== u.memberId && (u.role === 'treasurer' || (u.role === 'manager' && p.role === 'treasurer'));
   const mayReview = (u: User, p: { id: number; role: Role }) =>
-    may(u, 'reviewLoan', p.id) && (u.role === 'treasurer' || p.role === 'treasurer');
+    may(u, 'reviewLoan', p.id, p.role);
+  const mayApprove = (u: User, p: { id: number; role: Role }) =>
+    may(u, 'approveLoan', p.id, p.role);
 
   const loanOf = async (u: User, id: unknown, on = db) => {
     const l = await one(`select l.id, l.member_id, m.group_id, l.amount, l.interest_rate, l.months, l.status,
@@ -147,10 +150,35 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       where p.member_id = $1 and owner.group_id = $2 and pledged.group_id = owner.group_id and l.status = 'approved'`, [id, groupId], on);
     return Math.max(0, (await savingsOf(id, groupId, on)) - Number(r.v));
   };
-  const allAgreed = async (loanId: number, groupId: number, on = db) =>
-    Number((await one(`select count(*) c from guarantees g join loans l on l.id = g.loan_id
+  const allAgreed = async (loanId: number, groupId: number, on = db) => {
+    const counts = await one(`select count(*) total, count(*) filter (where g.status = 'agreed') agreed from guarantees g join loans l on l.id = g.loan_id
       join members m on m.id = l.member_id join members guarantor on guarantor.id = g.member_id
-      where g.loan_id = $1 and m.group_id = $2 and guarantor.group_id = m.group_id and g.status = 'agreed'`, [loanId, groupId], on)).c) === 2;
+      where g.loan_id = $1 and m.group_id = $2 and guarantor.group_id = m.group_id`, [loanId, groupId], on);
+    return Number(counts.total) === 0 || (Number(counts.total) === 2 && Number(counts.agreed) === 2);
+  };
+  const reviewable = async (loanId: number, groupId: number, on = db) => {
+    const counts = await one(`select count(*) total,
+      count(*) filter (where g.status = 'agreed') agreed,
+      count(*) filter (where g.status = 'declined') declined
+      from guarantees g join loans l on l.id = g.loan_id
+      join members m on m.id = l.member_id join members guarantor on guarantor.id = g.member_id
+      where g.loan_id = $1 and m.group_id = $2 and guarantor.group_id = m.group_id`, [loanId, groupId], on);
+    return Number(counts.total) === 0
+      || (Number(counts.total) === 2 && (Number(counts.agreed) === 2 || Number(counts.declined) > 0));
+  };
+  const availableCash = async (groupId: number, on = db) => {
+    const r = await one(`select
+      coalesce((select sum(s.amount) from savings s join members m on m.id = s.member_id
+        where m.group_id = $1 and s.voided_at is null), 0)
+      + coalesce((select sum(r.amount) from repayments r join loans l on l.id = r.loan_id
+        join members m on m.id = l.member_id
+        where m.group_id = $1 and r.source = 'cash' and r.voided_at is null), 0)
+      + coalesce((select sum(p.amount) from penalty_payments p join members m on m.id = p.member_id
+        where m.group_id = $1), 0)
+      - coalesce((select sum(l.amount) from loans l join members m on m.id = l.member_id
+        where m.group_id = $1 and l.status in ('approved', 'paid')), 0) amount`, [groupId], on);
+    return Number(r.amount);
+  };
 
   // Savings are saved in whole shares, so shares never disagree with the money.
   const shareAmount = async (groupId: number, v: unknown, on = db) => {
@@ -315,11 +343,31 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         join members m on m.id = d.member_id and m.group_id = owner.group_id
         where d.loan_id = $1 and owner.group_id = $2 order by d.id`, [l.id, u.groupId])).map(x => ({ ...x, amount: Number(x.amount) }));
       const agreed = l.guarantors.filter((x: any) => x.status === 'agreed').length === 2;
+      const declined = l.guarantors.some((x: any) => x.status === 'declined');
       l.actions = [];
-      if (l.status === 'pending' && agreed && mayReview(u, p)) l.actions.push('review', 'reject');
-      if (l.status === 'reviewed' && may(u, 'approveLoan', p.id)) l.actions.push('approve', 'reject');
+      if (l.status === 'pending' && (l.guarantors.length === 0 || agreed || declined) && mayReview(u, p)) l.actions.push('review');
+      if (l.status === 'reviewed' && mayApprove(u, p)) {
+        if (!declined && await allAgreed(l.id, u.groupId)) l.actions.push('approve');
+        l.actions.push('reject');
+      }
       if (l.status === 'approved' && mayRecord(u, p)) l.actions.push('repay', 'charge');
       if (may(u, 'approveCharge', p.id)) l.actions.push('approveCharge');
+    }
+    const cashAvailable = (u.role === 'manager' || u.role === 'treasurer') ? await availableCash(u.groupId) : null;
+    if (cashAvailable != null) {
+      for (const l of loans) {
+        if (l.status !== 'pending' && l.status !== 'reviewed') continue;
+        const p = { id: l.member_id, role: l.role as Role };
+        if (!mayReview(u, p) && !mayApprove(u, p)) continue;
+        const borrowerLoans = loans.filter(x => x.member_id === l.member_id);
+        const savings = await savingsOf(l.member_id, u.groupId);
+        l.reviewContext = {
+          savings,
+          unpaidLoans: borrowerLoans.reduce((sum, x) => sum + (x.status === 'approved' ? Number(x.left || 0) : 0), 0),
+          aboveSavings: Math.max(0, Number(l.amount) - savings),
+          availableCash: cashAvailable,
+        };
+      }
     }
     // Shares: full shares each month, penalty when late, and the return shared by savings.
     const sv = Number(g.v);
@@ -429,7 +477,8 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       people,
       asks,
       cycle: { start: g.s, end: g.e, months: info.months, month: info.month, maxMonths: info.maxMonths, nextStart: info.nextStart },
-      group: { name: g.name, shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares },
+      group: { name: g.name, shareValue: sv, startShares: g.n, monthly: sv * g.n, pool, totalSavings: total, groupShares: toShares(total, sv).shares,
+        loansNeedGuarantors: g.loansNeedGuarantors },
       dashboard: {
         totals: {
           savings: Number(summary.total_savings),
@@ -573,6 +622,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     async editSaving(u, b) {
       need(u.role === 'manager');
       await db.transaction(async (tx: any) => {
+        await tx.query('select id from groups where id = $1 for update', [u.groupId]);
         const old = await savingOf(u, b.savingId, tx);
         const amount = await shareAmount(u.groupId, b.amount, tx);
         need(amount !== old.amount, 'This is the same amount', 400);
@@ -587,6 +637,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     async voidSaving(u, b) {
       need(u.role === 'manager');
       await db.transaction(async (tx: any) => {
+        await tx.query('select id from groups where id = $1 for update', [u.groupId]);
         const old = await savingOf(u, b.savingId, tx);
         await keepsLocked(old.member_id, u.groupId, (await savingsOf(old.member_id, u.groupId, tx)) - old.amount, tx);
         await tx.query(`update savings set voided_at = now() where id = $1
@@ -601,14 +652,20 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       need(months <= info.maxMonths,
         info.maxMonths ? `You can ask up to ${info.maxMonths} months now` : `Loans are closed until ${info.nextStart}`, 400);
       const amount = whole(b.amount);
-      const g1 = whole(b.g1), g2 = whole(b.g2);
-      need(g1 !== g2 && g1 !== u.memberId && g2 !== u.memberId, 'Pick 2 different guarantors, not yourself', 400);
       await db.transaction(async (tx: any) => {
-        for (const id of [g1, g2]) {
+        const current = await group(u.groupId, tx);
+        const guarantors = current.loansNeedGuarantors ? [whole(b.g1), whole(b.g2)] : [];
+        if (guarantors.length) {
+          need(guarantors[0] !== guarantors[1] && guarantors.every(id => id !== u.memberId),
+            'Pick 2 different guarantors, not yourself', 400);
+        }
+        for (const id of guarantors) {
           need(await one('select 1 from members where id = $1 and group_id = $2', [id, u.groupId], tx), 'Member not found', 404);
         }
-        const pool = await poolOf(u, g1, g2, tx);
-        const over = amount > pool;
+        const pool = guarantors.length
+          ? await poolOf(u, guarantors[0], guarantors[1], tx)
+          : null;
+        const over = pool != null && amount > pool;
         const reason = String(b.reason ?? '').trim();
         need(reason.length <= 100, 'Reason is too long (100 letters at most)', 400);
         need(!over || reason,
@@ -617,7 +674,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
           select m.id, $2, $3, 'reducing', $4, $5, $6, $7 from members m
           where m.id = $1 and m.group_id = $8 returning id`,
           [u.memberId, amount, g.r, months, over, pool, over ? reason : null, u.groupId], tx);
-        for (const id of [g1, g2]) await tx.query(`insert into guarantees (loan_id, member_id)
+        for (const id of guarantors) await tx.query(`insert into guarantees (loan_id, member_id)
           select $1, m.id from members m where m.id = $2 and m.group_id = $3`, [l.id, id, u.groupId]);
       });
     },
@@ -650,34 +707,37 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
             join members guarantor on guarantor.id = guarantees.member_id
             where l.id = guarantees.loan_id and owner.group_id = $4 and guarantor.group_id = owner.group_id)`,
         [loanId, u.memberId, today(), u.groupId]);
-        await tx.query(`update loans set status = 'rejected' where id = $1 and exists (
-          select 1 from members m where m.id = loans.member_id and m.group_id = $2)`, [loanId, u.groupId]);
       });
     },
     async review(u, b) {
       const l = await loanOf(u, b.loanId);
       need(l.status === 'pending' && mayReview(u, await person(u, l.member_id)));
-      need(await allAgreed(l.id, u.groupId), 'Both guarantors must agree first', 400);
+      need(await reviewable(l.id, u.groupId), 'Both guarantors must agree first', 400);
       await db.query(`update loans set status = 'reviewed', reviewed_by = $1 where id = $2 and exists (
         select 1 from members m where m.id = loans.member_id and m.group_id = $3)`, [u.id, l.id, u.groupId]);
     },
     async approve(u, b) {
       await db.transaction(async (tx: any) => {
+        await tx.query('select id from groups where id = $1 for update', [u.groupId]);
         const l = await loanOf(u, b.loanId, tx);
-        need(l.status === 'reviewed' && may(u, 'approveLoan', l.member_id));
+        const borrower = await person(u, l.member_id, tx);
+        need(l.status === 'reviewed' && mayApprove(u, borrower));
+        need(await allAgreed(l.id, u.groupId, tx), 'A guarantor declined this loan.', 400);
         const current = await group(u.groupId, tx);
         const max = cycleInfo(current.s, today(), current.e).maxMonths;
         need(l.months <= max, `Too long for this month. Most allowed now: ${max} months. Reject it and ask again.`, 400);
+        const cash = await availableCash(u.groupId, tx);
+        need(Number(l.amount) <= cash, `Not enough group cash. Available: RWF ${cash}.`, 400);
         const gs = await all(`select g.member_id from guarantees g join members guarantor on guarantor.id = g.member_id
           where g.loan_id = $1 and guarantor.group_id = $2 and g.status = 'agreed' order by g.member_id`, [l.id, u.groupId], tx);
-        need(gs.length === 2, 'Both guarantors must agree first', 400);
-        const ids = [Number(l.member_id), gs[0].member_id, gs[1].member_id];
+        const ids = [Number(l.member_id), ...gs.map((g: any) => Number(g.member_id))];
         const free: number[] = [];
         for (const id of ids) free.push(await freeOf(id, u.groupId, tx));
         // Above the limit only when the borrower asked for it. The manager judges and may break the rule.
-        need(l.over_limit || Number(l.amount) <= free.reduce((a, c) => a + c, 0), 'Savings no longer cover this loan. Reject it.', 400);
+        need(!gs.length || l.over_limit || Number(l.amount) <= free.reduce((a, c) => a + c, 0),
+          'Savings no longer cover this loan. Reject it.', 400);
         const shares = lockShares(Number(l.amount), free);
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < ids.length; i++) {
           await tx.query(`insert into pledges (loan_id, member_id, role, amount)
             select $1, m.id, $3, $4 from members m where m.id = $2 and m.group_id = $5`,
           [l.id, ids[i], i === 0 ? 'borrower' : 'guarantor', shares[i], u.groupId]);
@@ -690,7 +750,7 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
     async reject(u, b) {
       const l = await loanOf(u, b.loanId);
       const p = await person(u, l.member_id);
-      need((l.status === 'pending' && mayReview(u, p)) || (l.status === 'reviewed' && may(u, 'approveLoan', p.id)));
+      need(l.status === 'reviewed' && mayApprove(u, p));
       await db.query(`update loans set status = 'rejected' where id = $1 and exists (
         select 1 from members m where m.id = loans.member_id and m.group_id = $2)`, [l.id, u.groupId]);
     },
@@ -803,6 +863,15 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
         });
         return send(200, { name });
       }
+      if (req.method === 'PUT' && path === 'group/loan-guarantors') {
+        const b = await body(req);
+        const u = await userOf(req);
+        need(u, 'Please log in', 401);
+        need(u!.role === 'manager', 'Only the group manager can change this setting', 403);
+        need(typeof b.enabled === 'boolean', 'Choose whether loans need guarantors', 400);
+        await db.query('update groups set loans_need_guarantors = $1 where id = $2', [b.enabled, u!.groupId]);
+        return send(200, { loansNeedGuarantors: b.enabled });
+      }
       if (req.method === 'PUT' && path === 'admin-group/name') {
         const b = await body(req);
         const u = await userOf(req);
@@ -902,7 +971,9 @@ export function createApp(db: any, setupCode: string, today: () => string = kiga
       }
       if (path === 'limit') {
         need(may(u!, 'requestLoan', u!.memberId));
-        return send(200, { limit: await poolOf(u!, whole(b.g1), whole(b.g2)) });
+        const g = await group(u!.groupId);
+        const limit = g.loansNeedGuarantors ? await poolOf(u!, whole(b.g1), whole(b.g2)) : null;
+        return send(200, { limit });
       }
       need(Object.hasOwn(posts, path), 'Not found', 404);
       await posts[path](u!, b);

@@ -1,20 +1,26 @@
 // Pieces used by more than one page.
-function loanForm(c, people) {
-  const f = form('loans', [['amount', t('Amount') , 'number'], ['months', t('Months (1 to {months})', { months: c.maxMonths }), 'number'],
-    ['g1', t('Guarantor 1'), 'select', people], ['g2', t('Guarantor 2'), 'select', people]], t('Send request'));
+function loanForm(c, people, requiresGuarantors = true) {
+  const fields = [['amount', t('Amount'), 'number'], ['months', t('Months (1 to {months})', { months: c.maxMonths }), 'number']];
+  if (requiresGuarantors) fields.push(['g1', t('Guarantor 1'), 'select', people], ['g2', t('Guarantor 2'), 'select', people]);
+  const f = form('loans', fields, t('Send request'));
   f.elements.months.min = 1;
   f.elements.months.max = c.maxMonths;
   const info = el('p', { className: 'soft' });
-  const why = el('input', { name: 'reason', placeholder: t('Why do you need more? (short)'), maxLength: 100, hidden: true });
+  const why = requiresGuarantors
+    ? el('input', { name: 'reason', placeholder: t('Why do you need more? (short)'), maxLength: 100, hidden: true })
+    : null;
   f.insertBefore(info, f.lastChild);
-  f.insertBefore(why, f.lastChild);
+  if (why) f.insertBefore(why, f.lastChild);
   let limit = null;
   const check = () => {
+    if (!requiresGuarantors) return;
     const over = limit != null && Number(f.elements.amount.value) > limit;
     why.hidden = !over;
     why.required = over;
     if (over) info.textContent = t('This is above your limit of {amount}. Write a reason. The treasurer will check and the manager will decide.', { amount: rwf(limit) });
-    else if (limit != null) info.textContent = t('With these guarantors you can ask up to {amount}.', { amount: rwf(limit) });
+    else if (limit != null) info.textContent = t(requiresGuarantors
+      ? 'With these guarantors you can ask up to {amount}.'
+      : 'With your savings you can ask up to {amount}.', { amount: rwf(limit) });
   };
   const refresh = async () => {
     limit = null;
@@ -30,8 +36,11 @@ function loanForm(c, people) {
     limit = out.limit;
     check();
   };
-  f.elements.g1.onchange = f.elements.g2.onchange = refresh;
-  f.elements.amount.oninput = check;
+  if (requiresGuarantors) f.elements.g1.onchange = f.elements.g2.onchange = refresh;
+  if (requiresGuarantors) {
+    f.elements.amount.oninput = check;
+    check();
+  }
   return f;
 }
 
@@ -69,6 +78,7 @@ function duesLine(d) {
 
 function loanBox(l) {
   const has = a => l.actions.includes(a);
+  const canPay = !l.reviewContext || Number(l.amount) <= l.reviewContext.availableCash;
   const statusIcons = { pending: 'pending', approved: 'approved', rejected: 'rejected', paid: 'paid', late: 'late' };
   const status = el('span', { className: `status status-${l.status}` }, icon(statusIcons[l.status] || 'loanRequest'), t(l.status));
   const summary = el('summary', { className: 'compact-summary' },
@@ -81,8 +91,20 @@ function loanBox(l) {
     l.capitalized > 0 && el('div', { className: 'soft' }, t('Unpaid interest added to balance: {amount}', { amount: rwf(l.capitalized) })),
     l.overdue && el('div', {}, t('Overdue since {date}', { date: formatDate(l.endDate) })),
     l.over_limit && el('div', {}, t('Above the limit: asked {amount}, savings cover {limit}. Reason: {reason}', { amount: rwf(l.amount), limit: rwf(l.limit_amount), reason: l.limit_reason })),
+    l.reviewContext && el('div', { className: 'soft' },
+      t('Member savings: {amount}', { amount: rwf(l.reviewContext.savings) }),
+      el('br'),
+      t('Unpaid loans: {amount}', { amount: rwf(l.reviewContext.unpaidLoans) }),
+      el('br'),
+      t('Amount above savings: {amount}', { amount: rwf(l.reviewContext.aboveSavings) }),
+      el('br'),
+      t('Group available cash: {amount}', { amount: rwf(l.reviewContext.availableCash) })),
+    l.reviewContext && has('approve') && !canPay && el('div', { className: 'soft' }, t('Not enough group cash to approve this loan.')),
     l.guarantors.length > 0 && el('div', { className: 'soft' }, t('Guarantors: {people}', { people: l.guarantors.map(g => `${g.name} (${t(g.status)})`).join(', ') })),
+    l.status === 'pending' && l.guarantors.some(g => g.status === 'declined') &&
+      el('div', { className: 'soft' }, t('A guarantor declined. The treasurer must review before the manager decides.')),
     l.status === 'pending' && l.guarantors.length > 0 && !l.actions.includes('review') &&
+      !l.guarantors.some(g => g.status === 'declined') &&
       el('div', {}, t('Waiting for both guarantors to agree.')),
     l.status === 'approved' && l.locked.length > 0 &&
       el('div', { className: 'soft' }, icon('pledge'), t('Locked savings: {people}', { people: l.locked.map(x => `${x.name} ${rwf(x.amount)}`).join(', ') })),
@@ -91,7 +113,7 @@ function loanBox(l) {
     ...l.charges.map(c => el('div', {}, t('Charge {amount}: {reason} ({status})', { amount: rwf(c.amount), reason: c.reason, status: t(c.approved ? 'approved' : 'waiting') }),
       !c.approved && l.status === 'approved' && has('approveCharge') &&
         el('button', { iconName: 'approve', onclick: () => post('approveCharge', { chargeId: c.id }) }, t('Approve charge')))),
-    ...['review', 'approve', 'reject'].filter(has).map(a =>
+    ...['review', 'approve', 'reject'].filter(a => has(a) && (a !== 'approve' || canPay)).map(a =>
       el('button', {
         iconName: a,
         onclick: () => confirm(a === 'approve' && l.over_limit ? t('This loan is above the limit. Approve it as an exception?') : t('{action} this loan?', { action: t(a) }))

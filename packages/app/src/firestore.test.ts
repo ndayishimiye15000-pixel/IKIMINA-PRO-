@@ -88,8 +88,10 @@ test('imports existing SQL rows and persists later transactions to Firestore', a
   }));
 
   expect((await db.query('select name from groups')).rows[0].name).toBe('Savings group');
+  expect((await db.query('select loans_need_guarantors from groups where id = 1')).rows[0].loans_need_guarantors).toBe(true);
   expect(store.read('groups/1')?.name).toBe('Savings group');
   expect(store.read('groups/1')?.cycle_end).toBe('2027-02-01');
+  expect(store.read('groups/1')?.loans_need_guarantors).toBe(true);
 
   const inserted = await db.query(
     `insert into groups (name, interest_rate, interest_type, cycle_start, cycle_end, share_value, start_shares)
@@ -99,9 +101,11 @@ test('imports existing SQL rows and persists later transactions to Firestore', a
   expect(store.read('groups/2')?.name).toBe('Second group');
 
   await db.transaction(async tx => {
+    await tx.query('update groups set loans_need_guarantors = $1 where id = $2', [false, 1]);
     await tx.query('update groups set share_value = $1 where id = $2', [1200, 1]);
     await tx.query('update groups set share_value = $1 where id = $2', [700, 2]);
   });
+  expect(store.read('groups/1')?.loans_need_guarantors).toBe(false);
   expect(store.read('groups/1')?.share_value).toBe(1200);
   expect(store.read('groups/2')?.share_value).toBe(700);
 
@@ -109,6 +113,7 @@ test('imports existing SQL rows and persists later transactions to Firestore', a
   await migrate(restarted);
   const restored = await initializeFirestoreStorage(store as unknown as Firestore, restarted, legacy);
   expect((await restored.query('select count(*) as count from groups')).rows[0].count).toBe(2);
+  expect((await restored.query('select loans_need_guarantors from groups where id = 1')).rows[0].loans_need_guarantors).toBe(false);
 
   await legacy.close();
   await engine.close();
