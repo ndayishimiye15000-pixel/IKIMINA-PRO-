@@ -24,6 +24,9 @@ test('migration preserves an existing group, login, and financial data', async (
   await db.query(`insert into users (group_id, member_id, phone, password_hash, role)
     values (1, 1, '300', $1, 'manager')`, [password]);
   await db.exec('insert into savings (member_id, amount) values (1, 12000)');
+  await db.exec(`insert into loans (member_id, amount, interest_rate, interest_type, months)
+    values (1, 4500, 2, 'reducing', 10)`);
+  await db.exec("update loans set status = 'rejected' where id = 1");
   await migrate(db);
 
   const server = createApp(db, 'code');
@@ -38,6 +41,7 @@ test('migration preserves an existing group, login, and financial data', async (
   expect(state.group.name).toBe('Existing Group');
   expect(state.user.role).toBe('manager');
   expect(state.members[0].savings).toBe(12000);
+  expect((await db.query('select amount, status from loans where id = 1')).rows[0]).toMatchObject({ amount: 4500, status: 'rejected' });
   server.close();
 }, 20_000);
 
@@ -155,7 +159,7 @@ test('group names are restricted by role and validated', async () => {
   server.close();
 });
 
-test("loan guarantor setting is manager-only and preserves each request's guarantor requirements", async () => {
+test("loan guarantor setting preserves requests, removes the savings cap, and limits payouts to group cash", async () => {
   const db = new PGlite();
   await migrate(db);
   const server = createApp(db, 'code', () => '2026-03-10');
@@ -193,22 +197,132 @@ test("loan guarantor setting is manager-only and preserves each request's guaran
     expect((await call('group/loan-guarantors', { enabled: 'false' }, manager, 'PUT')).status).toBe(400);
     expect((await call('group/loan-guarantors', { enabled: false }, manager, 'PUT')).status).toBe(200);
 
-    expect((await call('loans', { amount: 1500, months: 1 }, borrower)).status).toBe(400);
-    expect((await call('loans', { amount: 500, months: 1 }, borrower)).status).toBe(200);
+    expect((await call('limit', { g1: 4, g2: 5 }, borrower)).body.limit).toBeNull();
+    expect((await call('loans', { amount: 1500, months: 1 }, borrower)).status).toBe(200);
+    expect((await db.query('select over_limit, limit_amount from loans where id = 1')).rows[0])
+      .toMatchObject({ over_limit: false, limit_amount: null });
     expect(Number((await db.query('select count(*) c from guarantees where loan_id = 1')).rows[0].c)).toBe(0);
     expect((await call('state', undefined, borrower)).body.group.loansNeedGuarantors).toBe(false);
+    const managerState = (await call('state', undefined, manager)).body;
+    const reviewInfo = managerState.loans.find((loan: any) => loan.id === 1).reviewContext;
+    expect(reviewInfo).toMatchObject({ savings: 1000, unpaidLoans: 0, aboveSavings: 500, availableCash: 4000 });
+    expect((await call('state', undefined, treasurer)).body.loans.find((loan: any) => loan.id === 1).reviewContext)
+      .toMatchObject({ savings: 1000, aboveSavings: 500, availableCash: 4000 });
+
+    expect((await call('review', { loanId: 1 }, treasurer)).status).toBe(200);
+    expect((await call('approve', { loanId: 1 }, manager)).status).toBe(200);
+    expect((await call('loans', { amount: 4000, months: 1 }, borrower)).status).toBe(200);
+    expect((await call('review', { loanId: 2 }, treasurer)).status).toBe(200);
+    const insufficient = await call('approve', { loanId: 2 }, manager);
+    expect(insufficient.status).toBe(400);
+    expect(insufficient.body.error).toContain('Not enough group cash');
+    expect((await db.query('select status from loans where id = 2')).rows[0].status).toBe('reviewed');
 
     expect((await call('group/loan-guarantors', { enabled: true }, manager, 'PUT')).status).toBe(200);
     expect((await call('loans', { amount: 500, months: 1 }, borrower)).status).toBe(400);
     expect((await call('loans', { amount: 500, months: 1, g1: 4, g2: 5 }, borrower)).status).toBe(200);
-    expect(Number((await db.query('select count(*) c from guarantees where loan_id = 2')).rows[0].c)).toBe(2);
+    expect(Number((await db.query('select count(*) c from guarantees where loan_id = 3')).rows[0].c)).toBe(2);
 
-    expect((await call('review', { loanId: 1 }, treasurer)).status).toBe(200);
-    expect((await call('approve', { loanId: 1 }, manager)).status).toBe(200);
+    expect((await call('agree', { loanId: 3 }, (await call('login', { phone: '103', password: 'password1' })).cookie)).status).toBe(200);
+    expect((await call('agree', { loanId: 3 }, (await call('login', { phone: '104', password: 'password1' })).cookie)).status).toBe(200);
+    expect((await call('review', { loanId: 3 }, treasurer)).status).toBe(200);
+    expect((await call('approve', { loanId: 3 }, manager)).status).toBe(200);
     expect(Number((await db.query('select count(*) c from pledges where loan_id = 1')).rows[0].c)).toBe(1);
     expect((await call('group/loan-guarantors', { enabled: false }, manager, 'PUT')).status).toBe(200);
-    expect(Number((await db.query('select count(*) c from guarantees where loan_id = 2')).rows[0].c)).toBe(2);
-    expect((await call('review', { loanId: 2 }, treasurer)).status).toBe(400);
+    expect(Number((await db.query('select count(*) c from guarantees where loan_id = 3')).rows[0].c)).toBe(2);
+
+    expect((await call('group/loan-guarantors', { enabled: true }, manager, 'PUT')).status).toBe(200);
+    expect((await call('loans', { amount: 500, months: 1, g1: 4, g2: 5 }, borrower)).status).toBe(200);
+    const guarantor = (await call('login', { phone: '103', password: 'password1' })).cookie;
+    expect((await call('decline', { loanId: 4 }, guarantor)).status).toBe(200);
+    expect((await db.query('select status from loans where id = 4')).rows[0].status).toBe('pending');
+    expect((await call('review', { loanId: 4 }, treasurer)).status).toBe(200);
+    expect((await call('approve', { loanId: 4 }, manager)).status).toBe(400);
+    expect((await call('reject', { loanId: 4 }, manager)).status).toBe(200);
+  } finally {
+    server.close();
+  }
+});
+
+test('staff borrowers use the other staff role for their step and cannot handle their own loans', async () => {
+  const db = new PGlite();
+  await migrate(db);
+  const server = createApp(db, 'code', () => '2026-03-10');
+  await new Promise<void>(done => server.listen(0, done));
+  const url = `http://localhost:${(server.address() as any).port}/api/`;
+  const call = async (path: string, data?: object, cookie = '', method = data ? 'POST' : 'GET') => {
+    const response = await fetch(url + path, {
+      method,
+      headers: { ...(data ? { 'content-type': 'application/json' } : {}), cookie },
+      body: data && JSON.stringify(data),
+    });
+    return { status: response.status, cookie: response.headers.get('set-cookie')?.split(';')[0] ?? cookie, body: await response.json() as any };
+  };
+  try {
+    await call('setup', {
+      code: 'code', group: 'Staff Loans', rate: 2, value: 1000, startShares: 1,
+      start: '2026-03-01', name: 'Manager', phone: '201', password: 'password1',
+    });
+    const manager = (await call('login', { phone: '201', password: 'password1' })).cookie;
+    await call('members', { name: 'Treasurer', phone: '202', role: 'treasurer', shares: 1, password: 'password1' }, manager);
+    const treasurer = (await call('login', { phone: '202', password: 'password1' })).cookie;
+    expect((await call('group/loan-guarantors', { enabled: false }, manager, 'PUT')).status).toBe(200);
+
+    expect((await call('loans', { amount: 500, months: 1 }, treasurer)).status).toBe(200);
+    expect((await call('review', { loanId: 1 }, treasurer)).status).toBe(403);
+    expect((await call('approve', { loanId: 1 }, manager)).status).toBe(403);
+    expect((await call('review', { loanId: 1 }, manager)).status).toBe(200);
+    expect((await call('approve', { loanId: 1 }, manager)).status).toBe(200);
+
+    expect((await call('loans', { amount: 500, months: 1 }, manager)).status).toBe(200);
+    expect((await call('review', { loanId: 2 }, manager)).status).toBe(403);
+    expect((await call('review', { loanId: 2 }, treasurer)).status).toBe(200);
+    expect((await call('approve', { loanId: 2 }, manager)).status).toBe(403);
+    expect((await call('approve', { loanId: 2 }, treasurer)).status).toBe(200);
+  } finally {
+    server.close();
+  }
+});
+
+test('simultaneous loan approvals cannot spend the same group cash twice', async () => {
+  const db = new PGlite();
+  await migrate(db);
+  const server = createApp(db, 'code', () => '2026-03-10');
+  await new Promise<void>(done => server.listen(0, done));
+  const url = `http://localhost:${(server.address() as any).port}/api/`;
+  const call = async (path: string, data?: object, cookie = '', method = data ? 'POST' : 'GET') => {
+    const response = await fetch(url + path, {
+      method,
+      headers: { ...(data ? { 'content-type': 'application/json' } : {}), cookie },
+      body: data && JSON.stringify(data),
+    });
+    return { status: response.status, cookie: response.headers.get('set-cookie')?.split(';')[0] ?? cookie };
+  };
+  try {
+    await call('setup', {
+      code: 'code', group: 'Cash Group', rate: 2, value: 1000, startShares: 1,
+      start: '2026-03-01', name: 'Manager', phone: '301', password: 'password1',
+    });
+    const manager = (await call('login', { phone: '301', password: 'password1' })).cookie;
+    await call('members', { name: 'Treasurer', phone: '302', role: 'treasurer', shares: 1, password: 'password1' }, manager);
+    await call('members', { name: 'Borrower One', phone: '303', role: 'member', shares: 1, password: 'password1' }, manager);
+    await call('members', { name: 'Borrower Two', phone: '304', role: 'member', shares: 1, password: 'password1' }, manager);
+    const treasurer = (await call('login', { phone: '302', password: 'password1' })).cookie;
+    const borrowerOne = (await call('login', { phone: '303', password: 'password1' })).cookie;
+    const borrowerTwo = (await call('login', { phone: '304', password: 'password1' })).cookie;
+    expect((await call('group/loan-guarantors', { enabled: false }, manager, 'PUT')).status).toBe(200);
+
+    expect((await call('loans', { amount: 2000, months: 1 }, borrowerOne)).status).toBe(200);
+    expect((await call('loans', { amount: 2000, months: 1 }, borrowerTwo)).status).toBe(200);
+    expect((await call('review', { loanId: 1 }, treasurer)).status).toBe(200);
+    expect((await call('review', { loanId: 2 }, treasurer)).status).toBe(200);
+    const decisions = await Promise.all([
+      call('approve', { loanId: 1 }, manager),
+      call('approve', { loanId: 2 }, manager),
+    ]);
+    expect(decisions.map(x => x.status).sort()).toEqual([200, 400]);
+    const issued = await db.query("select coalesce(sum(amount), 0) amount from loans where status in ('approved', 'paid')");
+    expect(Number(issued.rows[0].amount)).toBe(2000);
   } finally {
     server.close();
   }
@@ -317,6 +431,7 @@ test('guarantors, monthly interest, compounding, and charging guarantors', async
   expect((await call('agree', { loanId: 2 }, g1)).status).toBe(200);
   expect((await call('agree', { loanId: 2 }, g2)).status).toBe(200);
   expect((await call('review', { loanId: 2 }, cash)).status).toBe(200);
+  expect((await call('savings', { memberId: 1, amount: 10000 }, cash)).status).toBe(200);
   expect((await call('approve', { loanId: 2 }, boss)).status).toBe(200);
   expect((await call('state', undefined, me)).body.me.free).toBe(0);
 
