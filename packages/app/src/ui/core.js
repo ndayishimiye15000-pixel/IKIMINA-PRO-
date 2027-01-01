@@ -62,7 +62,7 @@ const FORM_ICONS = {
   setShares: 'shareChange', moreShares: 'shareBuy', loans: 'loanRequest',
   repay: 'repayment', charge: 'charge', password: 'password', 'reset-password': 'resetPassword',
   cycle: 'cycleStart', shares: 'shareValue', setup: 'save', register: 'save',
-  'admin-group': 'save',
+  'admin-group': 'save', expense: 'profit',
 };
 
 const FIELD_ICONS = {
@@ -76,6 +76,7 @@ const FIELD_ICONS = {
   password: { old: 'password', password: 'password' },
   'reset-password': { phone: 'phone', password: 'resetPassword' },
   cycle: { start: 'cycleStart', end: 'cycleStart' }, shares: { value: 'shareValue' },
+  expense: { date: 'cycleStart', amount: 'profit', description: 'memberCard' },
 };
 
 function icon(name, extraClass = '') {
